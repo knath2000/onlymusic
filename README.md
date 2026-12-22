@@ -16,7 +16,7 @@ It is a **music-only sibling** of [Onlyu](../onlyu), which wraps `m.youtube.com`
 | 1 | Device setup, sign-in, diagnostics, YTM page load | ✅ installed on the paired iPhone 2026-12-22 (`com.knath88.onlymusic`); first use confirmed by user: “seems to work great so far” |
 | 2 | Background audio + lock-screen remote (play/pause/seek/next/previous, artwork) | 🟡 implemented (forked from Onlyu, YTM metadata + next/prev added); first device pass positive, detailed checklist in `docs/TESTING.md` §2 still to be recorded |
 | 3 | Ad blocking on a free account (player-response pruning + rules + cleanup) | 🟡 implemented (forked; YTM keys/prompts added); first device pass positive, free-account ad verification in `docs/TESTING.md` §3 still to be recorded |
-| 4 | YTM cleanup and polish (promo banners, sleep timer, diagnostics) | 🟡 cleanup implemented; sleep timer planned |
+| 4 | YTM cleanup and polish (promo banners, sleep timer, diagnostics, app icon) | 🟡 cleanup and edge-to-edge neon app icon implemented; sleep timer planned |
 | 5 | Native AVPlayer / gapless playback | ⬜ designed, not implemented — see [docs/NATIVE_AUDIO.md](docs/NATIVE_AUDIO.md) |
 
 ## How it works
@@ -96,7 +96,7 @@ Onlymusic/
   Support/                  AppInfo, os_log categories
   Scripts/                  Injected user scripts: adblock, background, music, ui-cleanup
   Resources/                WKContentRuleList JSON (adblock-rules.json)
-  Assets.xcassets/          App icon / accent colour placeholder
+  Assets.xcassets/          App icon (edge-to-edge neon logo, opaque 1024×1024 PNG) / accent colour
 Config/Info.plist           Partial plist merged with generated keys (UIBackgroundModes)
 scripts/                    build.sh, run-device.sh, test-scripts.sh, tests/*.test.mjs
 docs/                       Architecture, native audio, plan, setup, testing, userscripts, research
