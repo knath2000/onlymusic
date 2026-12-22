@@ -170,12 +170,14 @@ xcrun devicectl device process launch --device 00008120-000A75340AC0201E --conso
 
 Log lines to look for while testing background playback:
 
-- `willResignActive: audioSession=ok leaveForeground -> true`
-- `didEnterBackground: audioSession=ok task=true`
+- `willResignActive: session=category=Playback/MoviePlayback options=exclusive live=exclusive activated=1 leaveForeground -> true`
+- `didEnterBackground: session=… options=exclusive live=exclusive … task=true`
 - `remote-control: installed (web fallback) exclusive=1 … live=exclusive`
 - `now playing: published title="…" artist="…" state=playing`
 - `remote-control: pause received (web fallback)` / `-> handled`
-- `didBecomeActive (audio session restored to inactive mixable, …)`
+- `didBecomeActive (enterForeground, playing=true, session=… live=exclusive …)`
+- No `audio interruption began` or `exclusive session re-asserted` lines at lock/unlock: the session
+  must stay stable across the transition.
 
 ## Editing the project
 
@@ -202,5 +204,6 @@ Log lines to look for while testing background playback:
 | Black screen on launch | Script resource missing or rule JSON invalid | Check logs for `[Onlymusic]`; `plutil -lint Config/Info.plist`; re-run `scripts/build.sh` |
 | Web Inspector shows no Onlymusic page | Web Inspector off, or Release build not inspectable | Enable Web Inspector; use Debug configuration |
 | Google says “This browser or app may not be secure” | Web-view sign-in refused | Retry; confirm no custom user agent is set; try another network |
-| Lock screen has no controls / pause does nothing | Session mixable or WebFallbackRemoteControl not installed | Check logs for `remote-control: installed (web fallback) exclusive=1`; report in TESTING §2 |
+| Lock screen has no controls / pause does nothing | Session category not non-mixable or WebFallbackRemoteControl not installed | Check logs for `remote-control: installed (web fallback) exclusive=1` and `live=exclusive`; report in TESTING §2 |
+| Audible ~1 s gap right after locking, though `paused=false` | Audio session category/activation changed while WebKit was playing (interrupts the audio pipeline) | Do not call `setCategory`/`setActive`/`deactivate` in lock/unlock transitions; check for `audio interruption began` during the transition |
 | Ads audible | Free-account ad keys changed / SSAI | Capture the player response keys with Web Inspector and update `adblock.js` tables; check `ssai` stat |

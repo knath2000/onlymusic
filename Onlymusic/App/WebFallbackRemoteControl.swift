@@ -8,8 +8,9 @@ import WebKit
 /// background session does not install `MPRemoteCommandCenter` handlers and is not eligible to
 /// own Now Playing, so a lock-screen press would be lost. This controller owns the lock screen
 /// for that path:
-///   - upgrades to the non-mixable exclusive session (`PlaybackAudioSession.activateExclusive()`)
-///     and publishes `MPNowPlayingInfoCenter` metadata/state from the page every 500 ms;
+///   - relies on the single non-mixable playback category configured at launch (no lock-time
+///     session upgrade/flip) and publishes `MPNowPlayingInfoCenter` metadata/state from the
+///     page every 500 ms;
 ///   - installs `MPRemoteCommandCenter` play/pause/toggle/seek/next/previous handlers and
 ///     forwards them to the injected scripts (`background.js`'s remotePause/Play/Toggle/Seek,
 ///     `music.js`'s remoteNext/remotePrev);
@@ -91,9 +92,10 @@ final class WebFallbackRemoteControl {
         guard !active else { return }
         active = true
         installTargets()
-        // The mixable session cannot receive lock-screen remote commands. Upgrade to the
-        // non-mixable exclusive category so Onlymusic owns Now Playing for the web player.
-        let exclusiveOK = PlaybackAudioSession.activateExclusive()
+        // The session category was fixed non-mixable at launch; do NOT re-categorize or
+        // re-activate here — touching an active WebKit session during the lock transition
+        // interrupts its audio and causes the audible pause.
+        let exclusiveOK = PlaybackAudioSession.categoryIsExclusive
         lastExclusiveOK = exclusiveOK
         log("remote-control: installed (web fallback) exclusive=\(exclusiveOK ? 1 : 0) " +
             "session=\(PlaybackAudioSession.statusText())",
@@ -127,13 +129,13 @@ final class WebFallbackRemoteControl {
                 // WKWebView can wipe remote-command targets when its media state changes;
                 // remove only our own stored tokens and re-add them.
                 self.refreshTargets()
-                // Re-assert the exclusive session each tick: WebKit may reset the shared
-                // category/deactivation on backgrounding.
-                let wasExclusive = PlaybackAudioSession.categoryIsExclusive
-                let ok = PlaybackAudioSession.activateExclusive()
-                if self.lastExclusiveOK != ok || (!wasExclusive && ok) {
+                // Only restore the stable category if it actually drifted (e.g. WebKit reset
+                // the shared session). Never call setCategory/setActive every tick: the normal
+                // case must leave WebKit's active audio session completely untouched.
+                if !PlaybackAudioSession.categoryIsExclusive {
+                    let ok = PlaybackAudioSession.activate()
                     self.lastExclusiveOK = ok
-                    self.log("remote-control: exclusive session re-asserted ok=\(ok ? 1 : 0) " +
+                    self.log("remote-control: playback session restored after drift ok=\(ok ? 1 : 0) " +
                         "session=\(PlaybackAudioSession.statusText())", level: ok ? "info" : "warn")
                 }
                 await self.publishNowPlayingNow()

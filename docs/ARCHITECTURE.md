@@ -7,7 +7,7 @@ Onlymusic is a **web-native wrapper** for YouTube Music: `music.youtube.com`'s m
 ```
 ┌──────────────────────────────── Onlymusic.app ────────────────────────────────┐
 │ OnlymusicApp                                                                  │
-│  └─ PlaybackAudioSession.configure()      mixable .playback baseline, inactive │
+│  └─ PlaybackAudioSession.configure()      non-mixable playback, inactive       │
 │  └─ ContentView ─ WebViewContainer ─ BrowserController                         │
 │                                                                               │
 │ BrowserController (@MainActor, NSObject)                                      │
@@ -71,7 +71,7 @@ Scripts are plain `.js` files in `Onlymusic/Scripts/`, copied into the bundle as
 | Order | File | Injection time | Frames | Purpose |
 | --- | --- | --- | --- | --- |
 | 1 | `adblock.js` v0.3.0 | document start | all | Hook `fetch`/XHR/`JSON.parse`/`ytInitialPlayerResponse`/`ytInitialData`; prune ad keys from player/feed/next responses; dismiss enforcement and still-watching prompts; report prune counters. Host-gated to `youtube.com` (includes `music.youtube.com`). |
-| 2 | `background.js` v0.5.2 | document start | all | Visibility spoof, swallowed lifecycle events, 3 s transition window, pause net, stall watchdog; exposes `window.__onlymusicBg` (top YouTube frame only). Forked from Onlyu with namespace rename only. |
+| 2 | `background.js` v0.5.3 | document start | all | Visibility spoof, swallowed lifecycle events, 3 s transition window, pause net, stall watchdog, audio-interruption gating; exposes `window.__onlymusicBg` (top YouTube frame only). Forked from Onlyu with namespace rename only. |
 | 3 | `music.js` v0.1.0 | document start | top frame only | YTM glue: player transport on `window.__onlymusic` (playerApi first, video/DOM fallback), `remoteNext`/`remotePrevious`, affirmative-click for “Are you there?”/still-listening prompts, `_lact` heartbeat every 60 s, throttled player state diagnostics. Only acts on `music.youtube.com`. |
 | 4 | `ui-cleanup.js` v0.1.0 | document end | all | CSS-hide YTM promo/upsell/install renderers and leftover ad containers; hide short CTA links/buttons by whole-label match (“Open in app”, “Get YouTube Music Premium”); force `<html dark>`. Only acts on `music.youtube.com`. |
 
@@ -127,33 +127,32 @@ Native drives the page only through namespaced globals:
 ### `PlaybackAudioSession`
 
 - `UIBackgroundModes = [audio]` in `Config/Info.plist`.
-- Baseline: `.playback` / `.moviePlayback` with `.mixWithOthers`, configured at launch, **inactive in the foreground** (an active non-mixable session interrupts WebKit's foreground audio).
-- `activate()` on `willResignActive` / `didEnterBackground` (mixable, non-interrupting).
-- `activateExclusive()` for lock-screen ownership (no `.mixWithOthers`), re-asserted every 500 ms while the web fallback owns the lock screen.
-- `restoreForeground()` on returning: deactivate, restore mixable, leave inactive.
+- One stable category: `.playback` / `.moviePlayback` **without** `.mixWithOthers`, configured at launch while inactive. WebKit activates the shared session when media starts; no lock-time category upgrade/flip.
+- `activate()` re-applies that same category only if it drifted (e.g. media-services reset) and calls `setActive(true)`. Never falls back to a different category.
+- `deactivateIfIdle()` on returning to the foreground **only when nothing is playing** (`.notifyOthersOnDeactivation`). Never deactivate/re-categorize while WebKit is rendering audio: that interrupts the pipeline (video stays `paused=false` but audio goes silent ~1 s).
 
 ### `BackgroundPlaybackKeeper`
 
 | Notification | Action |
 | --- | --- |
-| `willResignActive` | Activate the mixable session; call `__onlymusicBg.leaveForeground()` async (snapshots whether playback was running); if playing, `WebFallbackRemoteControl.install()`. |
-| `didEnterBackground` | Activate the session (re-asserts exclusive if it was upgraded); begin a `Onlymusic.KeepPlaying` background task held up to 28 s; call `__onlymusicBg.resume()` immediately and every 150 ms for 20 attempts; log if JS evaluation fails. |
+| `willResignActive` | Do not touch the audio session (category fixed at launch, WebKit's active session left alone); call `__onlymusicBg.leaveForeground()` async (snapshots whether playback was running); if playing, `WebFallbackRemoteControl.install()`. |
+| `didEnterBackground` | No audio-session call; begin a `Onlymusic.KeepPlaying` background task held up to 28 s; call `__onlymusicBg.resume()` immediately and every 150 ms for 20 attempts (skipped while an audio interruption is active); log if JS evaluation fails. |
 | `willEnterForeground` | Cancel the resume loop, end the background task. Do not re-activate in the foreground. |
-| `didBecomeActive` | Uninstall remote control (clears Now Playing), restore the inactive mixable session, call `__onlymusicBg.enterForeground()`. |
-| `interruption .began` | Remember `wasPlayingAtInterruption` via `__onlymusicBg.isPlaying()`. |
-| `interruption .ended` | If `.shouldResume`, activate the session and, if it was playing, call `__onlymusicBg.resumeAfterInterruption()`. |
-| route change / media-services reset | Log; re-assert the intended session (exclusive or mixable). |
+| `didBecomeActive` | Uninstall remote control (clears Now Playing), call `__onlymusicBg.enterForeground()`, and `deactivateIfIdle()` only if nothing is still playing. Never deactivates while playing. |
+| `interruption .began` | Set the interruption-active flag (native + `__onlymusicBg.setInterruptionActive(true)` so pause-net/self-heal/resume defer), then remember `wasPlayingAtInterruption` via `__onlymusicBg.isPlaying()`. |
+| `interruption .ended` | Clear the interruption flag; if `.shouldResume`, re-activate the same playback session (no category change) and, if it was playing, call `__onlymusicBg.resumeAfterInterruption()`. |
+| route change / media-services reset | Log route changes; on media-services reset re-apply the single playback session. |
 
 Page side (`background.js`, forked): visibility spoof; lifecycle events swallowed; 3 s transition window; page-side 250 ms self-heal + stall watchdog (ghost playing: `paused=false` but `currentTime` frozen → `pause()+play()` kick, then pause if unrecoverable); explicit user pauses (`remotePause`) are respected and never undone; remote play/seek.
 
 ### `WebFallbackRemoteControl`
 
-- **Install** when leaving the foreground while playing: add `MPRemoteCommandCenter` targets for play/pause/toggle/seek/next/previous; call `activateExclusive()`; start the 500 ms refresh loop (re-add targets in case WKWebView wipes them, re-assert the exclusive session, republish Now Playing).
+- **Install** when leaving the foreground while playing: add `MPRemoteCommandCenter` targets for play/pause/toggle/seek/next/previous; do not touch the audio session; start the 500 ms refresh loop (re-add targets in case WKWebView wipes them, restore the category only if it actually drifted, republish Now Playing).
 - **Now Playing snapshot** (`nowPlayingJS`): prefers `ytmusic-player.playerApi` (`getVideoData`, `getCurrentTime`, `getDuration`, `getPlayerState`), then the `<video>` element, then `ytmusic-player-bar` DOM, then `navigator.mediaSession.metadata`/`document.title`. Includes artwork URL (from `mediaSession.metadata.artwork`, last entry). Artwork is fetched once per URL and published as `MPMediaItemArtwork`.
 - **Remote commands**: play/pause/toggle → `__onlymusicBg.remote*`; seek → `__onlymusicBg.remoteSeek(t)`; next/previous → `__onlymusic.remoteNext()/remotePrevious()`. After handling, refresh Now Playing after 150 ms.
 - **Uninstall** on foreground return: remove targets, clear Now Playing/artwork.
 
-Device findings inherited from Onlyu (same audio stack, same iOS): a mixable session receives no remote commands (hence exclusive); lock/background can produce multiple WebKit pauses up to ~1.5 s after `willResignActive` (hence the 3 s transition window); holding the background task ~28 s is needed for WebKit's background audio to take over; a stall watchdog is needed for ghost-playing. These must be re-verified for YouTube Music on device (docs/TESTING.md §2).
+Device findings inherited from Onlyu (same audio stack, same iOS): a mixable session receives no remote commands; lock/background can produce multiple WebKit pauses up to ~1.5 s after `willResignActive` (hence the 3 s transition window); holding the background task ~28 s is needed for WebKit's background audio to take over; a stall watchdog is needed for ghost-playing. The earlier lock-time exclusive upgrade + 500 ms re-assert was **removed after the 2026-12-22 device finding**: switching category on WebKit's active session caused an `AVAudioSession` interruption and an audible ~1 s gap while the element still reported `paused=false`. Keeping one non-mixable session from launch fixed it (verified on device; see RESEARCH §4 and TESTING pass 2).
 
 ### YTM-specific background hooks
 
@@ -164,7 +163,7 @@ Device findings inherited from Onlyu (same audio stack, same iOS): a mixable ses
 
 Not implemented in v0.1. Full design: [NATIVE_AUDIO.md](NATIVE_AUDIO.md). The hooks that exist now so the native phase can be added incrementally:
 
-- **Audio session**: a native player owner is the only other code allowed to call `PlaybackAudioSession.activateExclusive()` / `returnToMixableActive()`. `BackgroundPlaybackKeeper` should call into the native coordinator on `willResignActive` (latch/leave), `didEnterBackground`, `didBecomeActive` (hand-back), and interruptions, instead of unconditionally installing `WebFallbackRemoteControl`.
+- **Audio session**: the single non-mixable playback category is set at launch and shared by WebKit and any future native player owner. `PlaybackAudioSession.activateExclusive()` is an alias of `activate()` (no mode switch). `BackgroundPlaybackKeeper` should call into the native coordinator on `willResignActive` (latch/leave), `didEnterBackground`, `didBecomeActive` (hand-back), and interruptions, instead of unconditionally installing `WebFallbackRemoteControl`.
 - **Remote commands / Now Playing**: exactly one owner at a time. A `NativePlaybackCoordinator` exposes `ownsPlayback`; `WebFallbackRemoteControl` declines installs/commands while the native owner is active, and the native player installs its own `MPRemoteCommandCenter` targets when it takes over.
 - **Page cooperation**: the web player must yield when native takes the audio: `music.js` (or a new `native-audio.js`) exposes `yieldToNative`/`resumeFromNative` and reports the web clock so native can seek to the same position before unmuting. `background.js` already stands down when `window.__onlymusicHandoff.active()` returns true (the hook was kept from Onlyu).
 - **Browse stays web**: YTM's UI remains the source of truth for what should play; native playback mirrors or takes ownership of the audio stream resolved for the same track IDs. Native must fall back to the web player on any failure.
@@ -180,7 +179,7 @@ Cookies/storage in `.default()` data store keep Google sign-in, library, history
 Onlymusic/App/OnlymusicApp.swift            @main; configures audio session
 Onlymusic/App/ContentView.swift             single web view + diagnostics sheet
 Onlymusic/App/BrowserModel.swift            owns DiagnosticsStore + BrowserController
-Onlymusic/App/PlaybackAudioSession.swift    mixable/exclusive audio session modes
+Onlymusic/App/PlaybackAudioSession.swift    single stable non-mixable playback session
 Onlymusic/App/BackgroundPlaybackKeeper.swift notification-driven background lifecycle
 Onlymusic/App/WebFallbackRemoteControl.swift lock-screen/Now Playing owner for web playback
 Onlymusic/Web/BrowserController.swift       single web view, navigation policy, bridge handler, gesture

@@ -69,7 +69,7 @@ page load.
 
 ---
 
-## 2. `background.js` v0.5.2
+## 2. `background.js` v0.5.3
 
 - **Injection:** document start, all frames; only acts in the top YouTube frame.
 - **Global:** `window.__onlymusicBg`. Forked from Onlyu with the namespace/bridge renamed; the
@@ -84,7 +84,10 @@ page load.
   not caused by an in-page interaction) are treated as WebKit/system pauses and undone; later
   pauses are user pauses and respected.
 - **Pause net:** capture-phase `pause` listener calls `play()` on the media element if the pause is
-  a transition pause.
+  a transition pause, unless an audio interruption is active.
+- **Audio interruption gating (`setInterruptionActive`):** while a real `AVAudioSession`
+  interruption (call, Siri, other audio) is active, pause-net, self-heal, stall kicks and native
+  `resume()` stand down; `resumeAfterInterruption()` clears the flag and resumes after `.ended`.
 - **Self-heal + stall watchdog:** while a background cycle is active, every 250 ms: if the video
   claims paused (not user-paused) → `play()`; if `paused === false` but `currentTime` has not
   advanced for 900 ms → `pause()+play()` kick for up to 8 s, then pause so Now Playing matches.
@@ -104,6 +107,7 @@ page load.
 | `resume()` | Native resume attempt while backgrounded/transitioning. Returns true if it issued/made a play. Skips when user-paused, handoff active, or window expired. |
 | `isPlaying()` | Whether the player was/was not playing for interruption bookkeeping. |
 | `resumeAfterInterruption()` | Called on `AVAudioSession` interruption `.ended` with `.shouldResume`. |
+| `setInterruptionActive(active)` | Native informs the page an `AVAudioSession` interruption began/ended; while true, pause-net/self-heal/stall kicks/`resume()` defer. |
 | `remotePause()` / `remotePlay()` / `remoteToggle()` | Explicit user intent from lock-screen/Control Center; `remotePause` marks user-paused so the pause net, self-heal and stall watchdog leave it alone. |
 | `remoteSeek(t)` | Seek from the lock screen (`player.seekTo` / `currentTime`). |
 

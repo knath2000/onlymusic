@@ -97,7 +97,7 @@ vm.runInThisContext(code, { filename: 'background.js' });
 
 // --- install -----------------------------------------------------------------
 assert.ok(
-  messages.some((m) => m.type === 'scriptInstalled' && m.script === 'background' && m.version === '0.5.2'),
+  messages.some((m) => m.type === 'scriptInstalled' && m.script === 'background' && m.version === '0.5.3'),
   'scriptInstalled posted'
 );
 const bg = window.__onlymusicBg;
@@ -443,6 +443,28 @@ await sleep(20);
 assert.equal(video.paused, false, 'toggle resumed the video');
 assert.equal(bg.remoteSeek(12.5), true, 'remoteSeek sets currentTime');
 assert.equal(video.currentTime, 12.5, 'remoteSeek applied');
+bg.enterForeground();
+
+// --- 9i. audio interruption defers pause-net/self-heal/resume --------------------
+bg.enterForeground();
+video.paused = false;
+assert.equal(bg.leaveForeground(), true);
+assert.equal(bg.setInterruptionActive(true), true, 'interruption active setter exposed');
+const callsBeforeInterruption = video.playCalls;
+video.paused = true;
+firePause();
+await sleep(20);
+assert.equal(video.paused, true, 'pause-net deferred while interrupted');
+assert.equal(video.playCalls, callsBeforeInterruption, 'no play() during interruption');
+assert.equal(bg.resume(), false, 'native resume skipped while interrupted');
+assert.ok(logs().some((m) => m.includes('skip:interrupted')), 'skip:interrupted logged');
+assert.ok(logs().some((m) => m.includes('pause during audio interruption -> deferred')), 'deferred pause logged');
+await sleep(350);
+assert.equal(video.paused, true, 'self-heal deferred while interrupted');
+assert.equal(bg.setInterruptionActive(false), true, 'interruption cleared');
+assert.equal(bg.resumeAfterInterruption(), true, 'resumeAfterInterruption plays after clear');
+await sleep(20);
+assert.equal(video.paused, false, 'video resumed after interruption');
 bg.enterForeground();
 
 // --- 10. passive in sub-frames / non-YouTube hosts ------------------------------

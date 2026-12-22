@@ -35,6 +35,23 @@ Record pass/fail and the diagnostics snapshot (`Copy diagnostics`) for any failu
   hand-off to watch for. If reproducible, harden `BrowserController`’s navigation/popup policy or
   the page-side `ytmusic` app-handoff script.
 
+### 2026-12-22 — pass 2 (v0.1.0; lock-gap fix, background v0.5.3)
+
+- **Problem:** locking while a song was playing paused audio for ~1 s, then recovered. Diagnostics
+  showed mixable→exclusive→mixable→exclusive session flapping in under a second, an
+  `audio interruption began` mid-transition, and `audioSession=failed(unknown)` at
+  `didEnterBackground` (the silent mixable fallback cleared the error).
+- **Change:** one non-mixable playback session configured at launch, no session calls during
+  lock/unlock while media plays, no 500 ms re-assert, deactivate only when idle on foreground
+  return, and interruption gating in `background.js` v0.5.3. Details: ARCHITECTURE §7,
+  RESEARCH §4.
+- **Verification:** `scripts/test-scripts.sh` all pass (including new interruption-gating case in
+  `background.test.mjs`); `scripts/build.sh` passes; `scripts/run-device.sh` signed, installed and
+  launched on Kayla's iPhone (iPhone 14 Pro, iOS 27.4).
+- **Device result:** user tested lock-screen playback and confirmed the fix works great — lock
+  playback is seamless with no audible pause. Other §2 rows (remote pause/seek/next, auto-advance,
+  call interruption, long locked run) remain to be individually recorded in a full pass.
+
 ---
 
 ## 1. Install, page load, sign-in (Phase 1 — installed and in use; record rows)
@@ -42,7 +59,7 @@ Record pass/fail and the diagnostics snapshot (`Copy diagnostics`) for any failu
 | # | Step | Expected |
 | --- | --- | --- |
 | 1.1 | Open Onlymusic from home screen | Loads `music.youtube.com` dark, header below the status bar, no white flash. |
-| 1.2 | Three-finger double tap | Diagnostics sheet opens. Scripts `adblock` v0.3.0, `background` v0.5.2, `music` v0.1.0, `ui-cleanup` v0.1.0 all green; content rules `active (8 rules)`. |
+| 1.2 | Three-finger double tap | Diagnostics sheet opens. Scripts `adblock` v0.3.0, `background` v0.5.3, `music` v0.1.0, `ui-cleanup` v0.1.0 all green; content rules `active (8 rules)`. |
 | 1.3 | Scroll home | No “Open in app” / “Get the app” banner; no YTM promo mealbar/background promo. Normal album/playlist cards remain. |
 | 1.4 | Tap Sign in, complete Google login | Google account sheet/flow completes inside the app; returns to YouTube Music signed in. |
 | 1.5 | Open Library / a playlist / search | Pages render and navigate inside the same web view; back gesture works. |
@@ -56,12 +73,12 @@ Run with Console.app or `log stream` open on process `Onlymusic` (see SETUP.md).
 
 | # | Step | Expected | Log / diagnostics evidence |
 | --- | --- | --- | --- |
-| 2.1 | Play a song; lock the screen | Audio continues without a gap; lockscreen shows artwork, title, artist, progress | `willResignActive: audioSession=ok leaveForeground -> true`; `remote-control: installed (web fallback) exclusive=1`; `now playing: published title=… state=playing`; `live=exclusive` on ticks |
+| 2.1 | Play a song; lock the screen | Audio continues without a gap; lockscreen shows artwork, title, artist, progress | `willResignActive: session=… options=exclusive live=exclusive … leaveForeground -> true`; `didEnterBackground: session=… live=exclusive … task=true`; `remote-control: installed (web fallback) exclusive=1`; `now playing: published title=… state=playing`; no `audio interruption began` / `exclusive session re-asserted` / mixable lines during the lock transition |
 | 2.2 | On lock screen press pause, then play | Audio pauses; Now Playing shows paused; play resumes | `remote-control: pause received (web fallback)` / `-> handled`; pause sticks (no auto-resume) |
 | 2.3 | Scrub the lock-screen progress bar | Playback seeks; elapsed updates | `remote-control: seek(…) -> handled` |
 | 2.4 | Press next, then previous on lock screen | Track changes; metadata/artwork updates | `remote-control: next received (web fallback)` + `music: remote next`; `now playing: published` with new title |
 | 2.5 | Let 2–3 queued tracks auto-advance while locked | Audio keeps playing across boundaries; no stop at track end; lockscreen metadata follows | no long gap in resume retries; `now playing: published` changes title |
-| 2.6 | Unlock after ≥10 s of locked playback | App returns; web player clock matches what was heard; playback continues | `didBecomeActive (audio session restored to inactive mixable…)` |
+| 2.6 | Unlock after ≥10 s of locked playback | App returns; web player clock matches what was heard; playback continues without a gap | `didBecomeActive (enterForeground, playing=true, session=… live=exclusive …)`; session is not deactivated while playing; deactivation happens only if idle |
 | 2.7 | Lock, then immediately pause from Dynamic Island / Control Center (< 1 s) | Pause sticks; does not get undone by the transition window | `skip:user-paused` style logs; `remote-control: pause received` |
 | 2.8 | Play, lock, call the phone (or trigger Siri), end the call | Playback resumes if the system grants `.shouldResume` | `audio interruption ended; shouldResume=true`; `resumed after audio interruption` |
 | 2.9 | Listen for 30+ minutes locked (or leave a queue running) | No “Are you there?” pause; no ghost-playing (UI playing but silent); session survives | no `stalled: video reports playing` loop left unresolved; `music: auto-continued` if a prompt appeared |

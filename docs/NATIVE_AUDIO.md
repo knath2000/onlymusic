@@ -14,7 +14,7 @@ ads in the response, signature failure, AVFoundation failure, 10 s without progr
 | Capability | Web playback (v0.1) | Native owner |
 | --- | --- | --- |
 | Streaming, SABR, PoToken, signatures | YTM web player | `MusicStreamResolver` + optional signature solver |
-| Background play / lock screen | `background.js` + `BackgroundPlaybackKeeper` + `WebFallbackRemoteControl` (works now) | native player owns the exclusive audio session + `MPRemoteCommandCenter` |
+| Background play / lock screen | `background.js` + `BackgroundPlaybackKeeper` + `WebFallbackRemoteControl` (works now) | native player owns the non-mixable playback session + `MPRemoteCommandCenter` |
 | Gapless between queue tracks | YTM web player's own queue (usually short gap, not true gapless) | `AVQueuePlayer` with the next item preloaded |
 | Crossfade | no | two players with volume ramp (Stage B.2) |
 | Audio quality | whatever YTM web negotiates (AAC on WebKit) | guest ≈128 kbps AAC; signed-in Premium ≈256 kbps AAC (needs solver) |
@@ -109,7 +109,7 @@ Onlymusic/Scripts/
   the web-fallback remote controller.
 - Owns fallback: on any failure call `fallbackToWeb(at: clock)` which tells `music.js` to seek the
   web player to the current native clock, restore its mute state and resume, then returns the
-  affine session to the mixable baseline and reinstalls `WebFallbackRemoteControl` as needed.
+  shared non-mixable playback session (no category switch) and reinstalls `WebFallbackRemoteControl` as needed.
 
 ### 3.2 `MusicStreamResolver`
 
@@ -145,7 +145,7 @@ Onlymusic/Scripts/
 
 ### 3.4 `NativeRemoteControl`
 
-- Installs the exclusive session and `MPRemoteCommandCenter` handlers (play/pause/toggle/seek/
+- Relies on the app-wide non-mixable playback session and installs `MPRemoteCommandCenter` handlers (play/pause/toggle/seek/
   next/previous/changeRate if needed) while native owns audio; publishes Now Playing with title,
   artist, album/artwork, duration, elapsed, rate. Re-asserts session/targets on a 500 ms tick
   against WebKit resetting the shared session.
@@ -158,9 +158,11 @@ Onlymusic/Scripts/
 1. `BackgroundPlaybackKeeper` gets an optional `nativeCoordinator` and forwards lifecycle events
    to it before its web-fallback logic. On `didBecomeActive` it asks the coordinator to hand back
    and only installs/uninstalls `WebFallbackRemoteControl` when the web path is the owner.
-2. `PlaybackAudioSession` is unchanged. The native owner calls `activateExclusive()` when it
-   starts owning audio and `returnToMixableActive()` when it hands back while still in background;
-   `restoreForeground()` stays in the keeper on foreground return.
+2. `PlaybackAudioSession` has one stable non-mixable playback category configured at launch and
+   shared with WebKit; there is no mixable/exclusive mode switch. The native owner calls
+   `activate()` only when it must (re)activate the session (e.g. after a media-services reset or
+   interruption) and never changes category or deactivates while audio is still playing. On
+   foreground return the keeper calls `deactivateIfIdle()` only when playback is actually idle.
 3. `music.js` gains (or `native-audio.js` adds): `yieldToNative(clockMs)` (mutes + pauses the web
    video and reports the exact clock), `resumeFromNative(clockMs, playing)` (seeks + restores mute
    and play state), `audioCandidate` extraction, and a `window.__onlymusicHandoff` shim

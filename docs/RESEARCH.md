@@ -85,6 +85,48 @@ These are device findings from Onlyu on the same iPhone/iOS (its architecture do
 
 These were ported into Onlymusic; **they still need re-verification for YTM** on device (TESTING §2).
 
+### Superseded: the lock-time session upgrade caused an audible ~1 s gap (2026-12-22)
+
+Device logs and user feedback on Onlymusic v0.1 (background v0.5.2) showed locking while a song was
+playing produced a ~1 s audible pause even though WebKit's `<video>` resumed within ~14 ms
+(`paused=false`, `currentTime` advancing). The JS pause-net/self-heal/resume loops looked healthy
+because they only inspect the media element, not audible output.
+
+**Root cause — audio-session churn while WebKit was actively playing.** In one lock transition:
+
+1. `willResignActive` activated the mixable session;
+2. `WebFallbackRemoteControl.install()` immediately switched the active session to non-mixable
+   exclusive;
+3. `didEnterBackground` called `activate()` again → `setActive` failed → the old fallback silently
+   re-applied the mixable category (and cleared the error, logging `audioSession=failed(unknown)`);
+4. the 500 ms refresh tick re-asserted exclusive.
+
+So the app flipped mixable → exclusive → mixable → exclusive in under a second, and an
+`AVAudioSession` interruption landed mid-transition (`audio interruption began (reason=0 …
+otherAudio=true)`). The pipeline was interrupted while the element kept reporting playing, so every
+resume path was a no-op and the user heard silence. Unlocking had the mirror problem:
+`restoreForeground()` deactivated with `.notifyOthersOnDeactivation` while WebKit was still playing.
+
+**Resolution (verified on device 2026-12-22, user confirmed lock playback is now seamless):**
+
+- Use **one stable category** for the app lifetime: `.playback` / `.moviePlayback` without
+  `.mixWithOthers`, configured at launch while inactive. As a music app Onlymusic is always
+  eligible to own Now Playing; there is no mixable→exclusive upgrade step. WebKit activates the
+  shared session when media starts.
+- Never call `setCategory`, `setActive`, or `setActive(false)` during lock/unlock transitions while
+  WebKit may be playing. The 500 ms remote tick only restores the category if it actually drifted.
+- Deactivate only when returning to the foreground **and** nothing is playing (`deactivateIfIdle`).
+- Gate all page-side resume paths on a real `AVAudioSession` interruption (`setInterruptionActive`);
+  resume after `.ended` with `.shouldResume` re-activates the same session (no category change).
+- Diagnostics must show a stable `category=Playback/MoviePlayback options=exclusive live=exclusive`
+  and no `audio interruption began` across lock.
+
+The earlier inherited rule “upgrade to exclusive at lock and re-assert every 500 ms” is superseded:
+a mixable session cannot receive remote commands, but switching category on an active WebKit audio
+session is worse than simply staying non-mixable from launch. The inherited rule “activate the
+session only on leaving the foreground” is also superseded — leave WebKit's already-active session
+alone; activating before playback in the foreground caused the earlier watch-video interruption.
+
 ## 5. Native audio facts (for Phase 5)
 
 From Kaset’s ADR-0058 and playback docs:

@@ -21,7 +21,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.5.2';
+  var VERSION = '0.5.3';
 
   function post(payload) {
     try {
@@ -132,6 +132,10 @@
   // respect the user's press immediately, even inside the 3 s transition window (v0.5.2).
   var userPausedInCycle = false;
   var lastRemotePauseAt = 0;
+  // True while AVAudioSession reports an interruption (call, Siri, another app). While set,
+  // every resume path stands down: video.paused/currentTime are not evidence of audible
+  // playback during an interruption. Native clears this when the interruption ends.
+  var systemInterrupted = false;
 
   function currentVideo() {
     return document.querySelector('video.html5-main-video') || document.querySelector('video');
@@ -225,6 +229,7 @@
 
   function healTick() {
     if (handoffActive()) { return; }
+    if (systemInterrupted) { return; }
     if (userPausedInCycle) { stopHealTimer(); return; }
     if (!inBackgroundCycle || !wasPlaying || !hiddenAt) { stopHealTimer(); return; }
     var now = Date.now();
@@ -307,6 +312,7 @@
     hiddenAt = now;
     userPausedInCycle = false;
     lastRemotePauseAt = 0;
+    systemInterrupted = false;
     var startVideo = currentVideo();
     var startTime = Number(startVideo && startVideo.currentTime);
     stallLastTime = isFinite(startTime) ? startTime : 0;
@@ -357,6 +363,7 @@
     wasPlaying = false;
     userPausedInCycle = false;
     lastRemotePauseAt = 0;
+    systemInterrupted = false;
     stallLastTime = 0;
     stallLastProgressAt = 0;
     stallLastKickAt = 0;
@@ -438,6 +445,10 @@
       if (userPausedInCycle) {
         log('debug', 'pause after remote user pause -> respected ' + stateText());
         stopHealTimer();
+        return;
+      }
+      if (systemInterrupted) {
+        log('debug', 'pause during audio interruption -> deferred ' + stateText());
         return;
       }
       if (handoffActive()) {
@@ -544,6 +555,7 @@
       var video = currentVideo();
       var status;
       if (handoffActive()) { status = 'skip:handoff-active'; }
+      else if (systemInterrupted) { status = 'skip:interrupted'; }
       else if (userPausedInCycle) { status = 'skip:user-paused'; }
       else if (!inBackgroundCycle) { status = 'skip:not-in-cycle'; }
       else if (!wasPlaying) { status = 'skip:not-was-playing'; }
@@ -571,12 +583,21 @@
     } catch (e) { return false; }
   };
 
+  /** Called by Swift when an AVAudioSession interruption begins/ends. */
+  bg.setInterruptionActive = function (active) {
+    systemInterrupted = !!active;
+    log('debug', 'audio interruption ' + (systemInterrupted ? 'active' : 'ended') + ' -> resume paths ' +
+      (systemInterrupted ? 'paused' : 're-enabled') + ' ' + stateText());
+    return true;
+  };
+
   /**
    * Called from Swift after an audio-session interruption ends with `.shouldResume`,
    * and only if `isPlaying()` was true when the interruption began.
    */
   bg.resumeAfterInterruption = function () {
     try {
+      systemInterrupted = false;
       if (handoffActive()) { return false; }
       var video = currentVideo();
       if (!video || isPlaying(video) || video.ended) { return false; }

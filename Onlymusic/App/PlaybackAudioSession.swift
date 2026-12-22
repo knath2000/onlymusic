@@ -4,25 +4,23 @@ import AVFoundation
 /// can keep playing while Onlymusic is in the background. Paired with `UIBackgroundModes: audio`
 /// in Config/Info.plist. See docs/ARCHITECTURE.md §7.
 ///
-/// Two modes:
-///  - **Mixable** (default): `.playback` + `.mixWithOthers`, used for foreground / the old web
-///    background fallback. Activating it at `willResignActive` does not interrupt WebKit's
-///    already-playing audio. A mixable app is NOT eligible to be the system's Now Playing app.
-///  - **Exclusive** (native AVPlayer handoff only): `.playback` WITHOUT `.mixWithOthers`,
-///    activated from `NativeAudioHandoff` right before the native player is unmuted (after the
-///    page has muted + paused the web `<video>` and the handoff seek has finished). This makes
-///    Onlymusic eligible to own `MPNowPlayingInfoCenter` / `MPRemoteCommandCenter`.
+/// The session has ONE stable category: `.playback` / `.moviePlayback` without
+/// `.mixWithOthers`. It is configured while inactive at launch, and WebKit activates it when
+/// media starts. As a music app Onlymusic is always eligible to own `MPNowPlayingInfoCenter` /
+/// `MPRemoteCommandCenter`; there is no mixable↔exclusive upgrade step to perform at lock time.
+///
+/// Changing an active session's category or deactivating it while WebKit is rendering audio
+/// interrupts the audio pipeline (the element keeps reporting `paused=false` while the user
+/// hears silence). So this type never flips category between modes and only deactivates when
+/// nothing is playing.
 enum PlaybackAudioSession {
     /// Last category/activation error, mirrored into diagnostics by `BackgroundPlaybackKeeper`.
     private(set) static var lastErrorDescription: String?
 
-    private static var exclusive = false
     private static var hasActivated = false
 
-    static var isExclusive: Bool { exclusive }
-
-    /// Whether the *system* session currently has the non-mixable playback category (build 37:
-    /// the `exclusive` flag is only our intent; WebKit can reset the real category).
+    /// Whether the *system* session currently has the non-mixable playback category (the
+    /// `exclusive` intent is gone; this is the single steady state).
     static var categoryIsExclusive: Bool {
         let session = AVAudioSession.sharedInstance()
         return session.category == .playback
@@ -30,95 +28,56 @@ enum PlaybackAudioSession {
             && !session.categoryOptions.contains(.mixWithOthers)
     }
 
-    /// Sets the mixable category at launch but leaves the session inactive in the foreground:
-    /// an already-active, non-mixed main-process session interrupted WebKit's audible playback
-    /// when the watch video unmuted (foreground pause + AVAudioSession interruption .began).
-    /// Safe to call repeatedly.
+    /// Sets the single non-mixable playback category at launch and leaves the session inactive:
+    /// WebKit activates it when playback starts. Safe to call repeatedly.
     static func configure() {
-        applyCategory(mixable: true)
-        exclusive = false
+        applyCategory()
         hasActivated = false
     }
 
-    /// Baseline activation for background playback (willResignActive / didEnterBackground).
-    /// Never downgrades an exclusive handoff session: once exclusive, this re-asserts the
-    /// exclusive category/activation instead (WebKit may have reset the shared session).
+    /// Re-asserts the stable playback category if the system/WebKit reset it, and makes sure the
+    /// session is active. Idempotent: when the category is already correct the category is not
+    /// touched (so an already-active WebKit session is not interrupted). Never falls back to a
+    /// different category.
     @discardableResult
     static func activate() -> Bool {
-        if exclusive {
-            return activateExclusive()
+        var categoryOK = true
+        if !categoryIsExclusive {
+            categoryOK = applyCategory()
         }
-        applyCategory(mixable: true)
-        let ok = setActive(true, label: "setActive(mixable)")
-        if ok { hasActivated = true }
-        return ok
+        let activeOK = setActive(true, label: "setActive(playback)")
+        if activeOK { hasActivated = true }
+        return categoryOK && activeOK
     }
 
-    /// Upgrade to (or re-assert) the non-mixable session that makes Onlymusic eligible to own Now
-    /// Playing / lock screen controls. Build 37 no longer deactivates an already-active session
-    /// to switch category: deactivating mid-handoff could stop the AVPlayer that just started.
-    /// Also safe to call every refresh tick: it re-applies the category if WebKit reset it and
-    /// calls `setActive(true)` again in case WebKit deactivated the shared session.
+    /// Kept as an alias for the native handoff design docs; activates the same single session.
     @discardableResult
     static func activateExclusive() -> Bool {
-        let session = AVAudioSession.sharedInstance()
-        if !categoryIsExclusive {
-            // Changing the category on an active session is allowed; if the system refuses it,
-            // fall back to the old deactivate -> setCategory -> activate sequence.
-            if !applyCategory(mixable: false) {
-                if exclusive || hasActivated {
-                    deactivateSession(session)
-                }
-                _ = applyCategory(mixable: false)
-            }
-        }
-        let ok = setActive(true, label: "setActive(exclusive)")
-        if ok {
-            exclusive = true
-            hasActivated = true
-        } else {
-            // Keep the baseline category as a safe fallback.
-            applyCategory(mixable: true)
-            exclusive = false
-        }
-        return ok
+        activate()
     }
 
-    /// Hand background audio back to the web fallback path while staying in the background:
-    /// deactivate, restore the mixable category and activate it (non-interrupting for WebKit).
-    static func returnToMixableActive() {
+    /// Deactivates the session when playback is idle (foreground return with nothing playing).
+    /// Never changes the category and never called while WebKit is still rendering audio.
+    static func deactivateIfIdle() {
+        guard hasActivated || categoryIsExclusive else { return }
         let session = AVAudioSession.sharedInstance()
-        if exclusive || hasActivated {
-            deactivateSession(session)
+        do {
+            try session.setActive(false, options: .notifyOthersOnDeactivation)
+        } catch {
+            // Already inactive / not owning the session is fine.
         }
-        applyCategory(mixable: true)
-        exclusive = false
-        let ok = setActive(true, label: "setActive(mixable)")
-        hasActivated = ok
-    }
-
-    /// Called on returning to the foreground: deactivate and restore the mixable category
-    /// (left inactive in the foreground) so WebKit audio is not interrupted.
-    static func restoreForeground() {
-        let session = AVAudioSession.sharedInstance()
-        if exclusive || hasActivated {
-            deactivateSession(session)
-        }
-        applyCategory(mixable: true)
-        exclusive = false
         hasActivated = false
     }
 
     @discardableResult
-    private static func applyCategory(mixable: Bool) -> Bool {
+    private static func applyCategory() -> Bool {
         let session = AVAudioSession.sharedInstance()
         do {
-            let options: AVAudioSession.CategoryOptions = mixable ? [.mixWithOthers] : []
-            try session.setCategory(.playback, mode: .moviePlayback, options: options)
+            try session.setCategory(.playback, mode: .moviePlayback, options: [])
             lastErrorDescription = nil
             return true
         } catch {
-            lastErrorDescription = "setCategory(mixable=\(mixable ? 1 : 0)): \(error.localizedDescription)"
+            lastErrorDescription = "setCategory(playback): \(error.localizedDescription)"
             NSLog("[Onlymusic] audio session category failed: \(error.localizedDescription)")
             return false
         }
@@ -136,14 +95,6 @@ enum PlaybackAudioSession {
         }
     }
 
-    private static func deactivateSession(_ session: AVAudioSession) {
-        do {
-            try session.setActive(false, options: .notifyOthersOnDeactivation)
-        } catch {
-            // Already inactive / not owning the session is fine.
-        }
-    }
-
     /// Short diagnostic snapshot for logs.
     static func statusText() -> String {
         let session = AVAudioSession.sharedInstance()
@@ -151,6 +102,7 @@ enum PlaybackAudioSession {
         let mode = session.mode.rawValue.replacingOccurrences(of: "AVAudioSessionMode", with: "")
         let opts = session.categoryOptions.contains(.mixWithOthers) ? "mixWithOthers" : "exclusive"
         let live = categoryIsExclusive ? "exclusive" : (session.categoryOptions.contains(.mixWithOthers) ? "mixable" : "other")
-        return "category=\(category)/\(mode) options=\(opts) live=\(live) activated=\(hasActivated ? 1 : 0)"
+        let error = lastErrorDescription.map { " error=\($0)" } ?? ""
+        return "category=\(category)/\(mode) options=\(opts) live=\(live) activated=\(hasActivated ? 1 : 0)\(error)"
     }
 }

@@ -41,11 +41,12 @@ It is a **music-only sibling** of [Onlyu](../onlyu), which wraps `m.youtube.com`
                        └─ ui-cleanup.js  hides promos, "Open in app" links, forces dark
 ```
 
-Background playback uses the recipe Onlyu proved on device:
+Background playback uses the recipe Onlyu proved on device, refined after the 2026-12-22 lock-gap investigation:
 
-1. `UIBackgroundModes: audio` and an `AVAudioSession` `.playback` category configured at launch (inactive in the foreground).
-2. On leaving the foreground: the mixable session is activated, `background.js` snapshots that playback was running, a background task is held for up to ~28 s, and native calls `resume()` every 150 ms while the page undoes WebKit's transition pauses.
-3. Lock screen: `WebFallbackRemoteControl` upgrades to the non-mixable exclusive session, publishes `MPNowPlayingInfoCenter` metadata/artwork/progress every 500 ms, and handles play/pause/toggle/seek/next/previous from `MPRemoteCommandCenter`.
+1. `UIBackgroundModes: audio` and one stable non-mixable `AVAudioSession` `.playback` category configured at launch while inactive. WebKit activates the shared session when media starts; the app never changes category at lock/unlock.
+2. On leaving the foreground: the audio session is left untouched, `background.js` snapshots that playback was running, a background task is held for up to ~28 s, and native calls `resume()` every 150 ms while the page undoes WebKit's transition pauses (skipped during real audio interruptions).
+3. Lock screen: `WebFallbackRemoteControl` publishes `MPNowPlayingInfoCenter` metadata/artwork/progress every 500 ms and handles play/pause/toggle/seek/next/previous from `MPRemoteCommandCenter`. It never re-activates or re-categorizes the session while WebKit is playing.
+4. On returning to the foreground: remote targets/Now Playing are cleared, but the session is deactivated only if playback is idle.
 
 Native AVPlayer / gapless is a separate, documented phase: the web player stays the primary engine for v0.1, and [docs/NATIVE_AUDIO.md](docs/NATIVE_AUDIO.md) specifies how an `AVQueuePlayer` owner (or a handoff) plugs in without disturbing the proven web fallback.
 
