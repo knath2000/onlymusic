@@ -134,7 +134,7 @@ ads; diagnostics stats confirm pruning.
   margins, so it is cropped to the central 560×560 region around the frame (source centre
   ≈ 506, 514, source 1024×1024) and upscaled with Lanczos; the logo's neon frame then spans edge
   to edge and the iOS icon mask trims only the neon corners (no black border). Source artwork kept
-  at `../Downloads/direction_3a_crimson_chrome.jpeg`.
+  outside the repo at `../../Downloads/direction_3a_crimson_chrome.jpeg`.
 - Sleep timer (5/10/15/30/45/60 min or end of track) in the diagnostics sheet or a small native
   control; calls `__onlymusic.pause()`.
 - Reload / clear-cache diagnostics controls; copy diagnostics already present.
