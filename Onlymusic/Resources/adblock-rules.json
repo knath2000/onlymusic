@@ -1,0 +1,34 @@
+[
+  {
+    "trigger": { "url-filter": "^https?://([^/]+\\.)?doubleclick\\.net/" },
+    "action": { "type": "block" }
+  },
+  {
+    "trigger": { "url-filter": "^https?://([^/]+\\.)?googlesyndication\\.com/" },
+    "action": { "type": "block" }
+  },
+  {
+    "trigger": { "url-filter": "^https?://([^/]+\\.)?googleadservices\\.com/" },
+    "action": { "type": "block" }
+  },
+  {
+    "trigger": { "url-filter": "^https?://adservice\\.google\\.[a-z.]+/" },
+    "action": { "type": "block" }
+  },
+  {
+    "trigger": { "url-filter": "^https?://([^/]+\\.)?youtube\\.com/pagead/" },
+    "action": { "type": "block" }
+  },
+  {
+    "trigger": { "url-filter": "^https?://([^/]+\\.)?youtube\\.com/api/stats/ads" },
+    "action": { "type": "block" }
+  },
+  {
+    "trigger": { "url-filter": "^https?://([^/]+\\.)?youtube\\.com/get_midroll_info" },
+    "action": { "type": "block" }
+  },
+  {
+    "trigger": { "url-filter": "^https?://([^/]+\\.)?youtube\\.com/ptracking" },
+    "action": { "type": "block" }
+  }
+]

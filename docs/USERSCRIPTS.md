@@ -1,0 +1,234 @@
+# Userscripts
+
+Four plain-JS modules live in `Onlymusic/Scripts/` and are injected by `ScriptLoader` in the order
+listed here. All modules:
+
+- are IIFEs guarded by a namespaced global so re-injection is harmless;
+- post `{ type: 'scriptInstalled', script, version }` over `window.webkit.messageHandlers.onlymusic`;
+- wrap risky work in `try/catch` and never let a failure stop playback;
+- make no external network calls and load no remote code.
+
+Injected in the **page world**. The bridge handler `onlymusic` must be registered before the first
+page load.
+
+---
+
+## 1. `adblock.js` v0.3.0
+
+- **Injection:** document start, all frames.
+- **Host gate:** `youtube.com` / `youtube-nocookie.com` / `youtu.be` (includes `music.youtube.com`).
+  Non-YouTube frames only announce themselves.
+- **Global:** `window.__onlymusicAds = { version, pruned, blocked, dismissed, ssai }`.
+
+### 1.1 Layers
+
+1. **Response pruning** — removes ad keys before YouTube’s player reads them.
+   - `PLAYER_AD_KEYS = ['adPlacements', 'playerAds', 'adSlots', 'adBreakHeartbeatParams']`
+   - `FEED_AD_RENDERER_KEYS` = Onlyu’s video/feed renderer list (`adSlotRenderer`,
+     `promotedSparklesWebRenderer`, `promotedSparklesTextSearchRenderer`, `promotedVideoRenderer`,
+     `compactPromotedVideoRenderer`, `displayAdRenderer`, `companionAdRenderer`,
+     `carouselAdRenderer`, `brandVideoSingletonRenderer`, `brandVideoShelfRenderer`,
+     `statementBannerRenderer`, `feedAdViewModel`, `searchPyvRenderer`) **plus** YTM candidates
+     `backgroundPromoRenderer`, `headerPromoRenderer`, `mealbarPromoRenderer`, `promoRenderer`.
+   - Also deletes `auxiliaryUi.messageRenderers.upsellDialogRenderer`; marks `serverStitchedAd`
+     (SSAI) in `state.ssai` but cannot remove it.
+   - `ENDPOINT_RE = /\/youtubei\/v1\/(player|next|browse|search|reel|guide)\b/` — covers YTM’s
+     `/player`, `/next`, `/browse`, `/search`.
+   - Hooks: `window.fetch` (returns a replacement `Response` with pruned body; strips
+     `content-length`/`content-encoding`), `XMLHttpRequest` (legacy fallback; shadows
+     `responseText`/`response`), `JSON.parse`, and `ytInitialPlayerResponse` / `ytInitialData`
+     setters. Fast pre-check: `MARKER_RE` over the raw text.
+2. **Enforcement / prompts** — DOM sweep (MutationObserver + SPA events, throttled 300 ms):
+   - `ENFORCEMENT_SELECTOR = 'ytd-enforcement-message-view-model, ytmusic-enforcement-message-view-model'`
+   - `PROMPT_SELECTOR` = `tp-yt-paper-dialog`, `ytd-mealbar-promo-renderer`,
+     `ytm-mealbar-promo-renderer`, `ytm-promo-shelf-renderer`, `ytmusic-mealbar-promo-renderer`,
+     `ytmusic-promo-shelf-renderer`, `ytmusic-popup-container tp-yt-paper-dialog`; removes the
+     dialog when its text matches `PROMPT_TEXT_RE`.
+   - `CONFIRM_DIALOG_SELECTOR = 'yt-confirm-dialog-renderer, ytd-confirm-dialog-renderer'`; clicks
+     the affirmative button for labels matching `yes|continue|continue watching|keep watching|play|ok`.
+3. **Stats** — `{ type:'stats', script:'adblock', pruned, blocked, dismissed, ssai }` posted at
+   most once per 1.2 s (leading + trailing throttle). `pruned` = responses changed, `blocked` = keys
+   removed in total.
+
+### 1.2 YTM notes
+
+- The same `WEB_REMIX` player response (`/youtubei/v1/player`) feeds YTM’s audio player; pruning
+  `adPlacements`/`playerAds`/`adSlots` removes scheduled audio ads.
+- Free-account ad formats and renderer names change. The tables at the top of the file are the only
+  place to edit; record new keys in [RESEARCH.md](RESEARCH.md).
+- If an ad still plays, the Phase 3 fallback is an ad-state detector (on the `playerApi`:
+  `getPresentingPlayerType() === 2`, or `.ad-showing`/`.ad-interrupting` classes) with mute/skip.
+  Not implemented in v0.1.
+
+### 1.3 Failure modes
+
+- A frozen/immutable response object → pruning skipped, page runs normally.
+- Streamed/chunked fetch bodies not handled beyond `response.clone().text()`; if YTM switches an
+  endpoint to streaming, extend the fetch hook.
+- SSAI cannot be removed; `ssai` is reported in stats.
+
+---
+
+## 2. `background.js` v0.5.2
+
+- **Injection:** document start, all frames; only acts in the top YouTube frame.
+- **Global:** `window.__onlymusicBg`. Forked from Onlyu with the namespace/bridge renamed; the
+  behaviour and constants are unchanged.
+
+### 2.1 Behaviour
+
+- **Visibility spoof:** `document.hidden`, `webkitHidden`, `visibilityState`, `hasFocus()` always
+  report visible/focused; `visibilitychange`, `webkitvisibilitychange`, `pagehide`, `blur`, `freeze`
+  are swallowed in the capture phase on document/window.
+- **Transition window:** pauses within 3 s after `leaveForeground()` (and up to 3.5 s before it when
+  not caused by an in-page interaction) are treated as WebKit/system pauses and undone; later
+  pauses are user pauses and respected.
+- **Pause net:** capture-phase `pause` listener calls `play()` on the media element if the pause is
+  a transition pause.
+- **Self-heal + stall watchdog:** while a background cycle is active, every 250 ms: if the video
+  claims paused (not user-paused) → `play()`; if `paused === false` but `currentTime` has not
+  advanced for 900 ms → `pause()+play()` kick for up to 8 s, then pause so Now Playing matches.
+- **Handoff hooks:** calls `window.__onlymusicHandoff.onLeaveForeground/onEnterForeground` when the
+  helper exists, and stands down while `window.__onlymusicHandoff.active()` returns true (reserved
+  for the Phase 5 native owner).
+- **Interactions:** `pointerdown`/`touchstart`/`mousedown`/`keydown` update `lastInteractionAt`,
+  used to classify pre-leave pauses as user-initiated.
+- **Media element:** `document.querySelector('video.html5-main-video') || ('video')`.
+
+### 2.2 Public API (native → page)
+
+| Function | Purpose |
+| --- | --- |
+| `leaveForeground()` | Called by `BackgroundPlaybackKeeper` on `willResignActive`; snapshots whether playback was running, cancels any explicit user-paused state from the previous cycle, starts the transition window/self-heal. Returns whether it was playing. |
+| `enterForeground()` | Ends the background cycle; a pause landing just before this (system/Now Playing tap as the app activates) is undone if playback was running in background; user pauses are respected. |
+| `resume()` | Native resume attempt while backgrounded/transitioning. Returns true if it issued/made a play. Skips when user-paused, handoff active, or window expired. |
+| `isPlaying()` | Whether the player was/was not playing for interruption bookkeeping. |
+| `resumeAfterInterruption()` | Called on `AVAudioSession` interruption `.ended` with `.shouldResume`. |
+| `remotePause()` / `remotePlay()` / `remoteToggle()` | Explicit user intent from lock-screen/Control Center; `remotePause` marks user-paused so the pause net, self-heal and stall watchdog leave it alone. |
+| `remoteSeek(t)` | Seek from the lock screen (`player.seekTo` / `currentTime`). |
+
+### 2.3 Failure modes
+
+- The page uses a new media element not caught by the selector → update `currentVideo()`.
+- A transition longer than 3 s, or a pause event caused by a control the script cannot see, is
+  treated as user pause; tune `TRANSITION_WINDOW_MS` only with device log evidence.
+
+---
+
+## 3. `music.js` v0.1.0
+
+- **Injection:** document start, top frame only. Only acts on `music.youtube.com`; elsewhere it
+  only announces itself.
+- **Global:** `window.__onlymusic = { version, ready, hasPlayerApi, getState, play, pause, seek,
+  next, previous, remoteNext, remotePrevious }`.
+
+### 3.1 Player transport
+
+- **`playerApi()` resolution:** `document.querySelector('ytmusic-player').playerApi` if it has
+  `getPlayerState`; fallback `#movie_player` if it has `getPlayerState`/`getCurrentTime`.
+  Rationale: YTM is rolling out “Wiz” miniplayer components that replace the Polymer
+  `ytmusic-player-bar`; the player object is the stable contract. DOM selectors are fallback only.
+- **`getState()`** → `{ videoId, title, artist, currentTime, duration, playing, rate, hasPlayerApi }`.
+  Fields come from `getVideoData()` (`video_id`/`videoId`, `title`, `author`), `getCurrentTime()`,
+  `getDuration()`, `getPlayerState() === 1`; missing fields fall back to the `<video>` element.
+- **`play()` / `pause()`:** `playerApi.playVideo()`/`pauseVideo()` (or `play`/`pause`), else the
+  `<video>` element. Play promise rejection is swallowed.
+- **`seek(t)`:** `playerApi.seekTo(t, true)`, else `video.currentTime = t`.
+- **`next()` / `previous()`:** `playerApi.nextVideo()`/`next()`/`seekToNext()` (respectively
+  `previousVideo`/`previous`/`seekToPrevious`); if the API call is unavailable, click the first
+  existing selector in `NEXT_SELECTORS` / `PREVIOUS_SELECTORS`:
+  - next: `ytmusic-player-bar .next-button`, `ytmusic-player-controls .next-button`,
+    `tp-yt-paper-icon-button.next-button`, `button.next-button`, `[aria-label="Next song"]`,
+    `[aria-label="Next track"]`, `[title="Next song"]`, `[title="Next track"]`.
+  - previous: same with `.previous-button`, `[aria-label="Previous song"]`,
+    `[aria-label="Previous track"]`, `[title=…]`.
+- **`remoteNext()` / `remotePrevious()`:** used by `WebFallbackRemoteControl`; call `next()` /
+  `previous()`, log `remote next` / `remote previous`, return a boolean handled flag.
+
+### 3.2 Idle / “Are you there?” handling
+
+- Sweeps `ytmusic-you-there-renderer`, `ytmusic-confirm-dialog-renderer`,
+  `yt-confirm-dialog-renderer`, `ytd-confirm-dialog-renderer` (MutationObserver throttled 250 ms,
+  SPA events, plus a 1.5 s interval).
+- In each dialog, finds buttons (`button, tp-yt-paper-button, yt-button-shape button, [role="button"]`)
+  whose combined text + `aria-label` matches
+  `^\s*(yes|i'?m still (here|listening)|i am still (here|listening)|still (here|listening)|continue|continue listening|keep listening|play|ok)\s*$`
+  or whose `aria-label` contains `yes`; clicks one and logs `auto-continued "<label>" prompt` over
+  the bridge. Each dialog is clicked at most once per 1.5 s. A dialog without a matching button is
+  left alone (no arbitrary click).
+- `window._lact = Date.now()` immediately and every 60 s to keep the session activity timestamp
+  fresh (same technique NouTube uses).
+
+### 3.3 Diagnostics state reporter
+
+- Every 1 s (plus one forced report at 2 s after load), `reportState` computes
+  `videoId|playing|title`; on change it posts
+  `{ type:'player', event:'videoChanged'|'playing'|'paused', videoId, title, artist, currentTime,
+  duration, rate }`. `videoChanged` also posts a debug `music: track: "<title>" / <artist> api=0|1`.
+- Native `DiagnosticsStore` only logs `player` events at os_log debug level (not the ring buffer),
+  so the reporter is cheap.
+
+### 3.4 Failure modes
+
+- playerApi temporarily absent → transport returns false / falls back to `<video>`; `hasPlayerApi()`
+  reports false in diagnostics.
+- Wiz redesign changing `ytmusic-player` → update `playerApi()` resolution; selectors are only a
+  last resort.
+- An unexpected dialog without affirmative label → left on screen; check with Web Inspector and add
+  the exact label to `AFFIRMATIVE_RE`.
+
+---
+
+## 4. `ui-cleanup.js` v0.1.0
+
+- **Injection:** document end, all frames. Only acts on `music.youtube.com`.
+- **Global:** `window.__onlymusicCleanup = { version }`.
+
+### 4.1 CSS hiding (style id `onlymusic-cleanup-style`)
+
+`HIDE_SELECTORS` (hide rules only; unknown selectors are harmless):
+
+- Promo/upsell renderers: `ytmusic-background-promo-renderer`, `ytmusic-mealbar-promo-renderer`,
+  `ytmusic-guide-signin-promo-renderer`, `ytmusic-banner-promo-renderer`,
+  `ytmusic-promo-shelf-renderer`, `ytmusic-statement-banner-renderer`.
+- App hand-off banners: `ytmusic-smart-app-banner`, `ytmusic-smart-app-banner-renderer`,
+  `ytmusic-app-install-banner`, `ytmusic-app-promo-renderer`.
+- Leftover ad containers: `ytmusic-ad-slot-renderer`, `ytmusic-display-ad-renderer`,
+  `ytmusic-promoted-video-renderer`, `ytmusic-companion-slot-renderer`.
+- `[data-onlymusic-hidden="1"]` for text-matched nodes.
+
+Also `html { color-scheme: dark !important; }` and sets `<html dark>` when missing.
+
+### 4.2 Label-based hiding
+
+Scans `a, button, tp-yt-paper-button, yt-button-shape button, ytmusic-guide-entry-renderer,
+ytmusic-button-renderer` (up to 400 nodes per sweep) and marks `data-onlymusic-hidden="1"` when the
+whole normalized `textContent` (≤ 80 chars) or `aria-label` matches:
+
+- `OPEN_APP_RE`: `open in [the] [app|youtube music[ app]]`, `open [the] app`,
+  `get [the] [app|youtube music app]`, `get youtube music`, `install [the] app` (case-insensitive,
+  whole label).
+- `UPSELL_RE`: `get|try|upgrade to|join [youtube] music premium` (whole label).
+
+Whole-label matching avoids hiding normal cards; never matches containers with long text.
+Sweeps are debounced (250 ms) with at least 800 ms between runs; triggered by `DOMContentLoaded`,
+`yt-navigate-finish`, `yt-page-data-updated`, `ytmusic-app-layout-ready`, and a MutationObserver
+(childList subtree + `dark` attribute).
+
+### 4.3 Failure modes
+
+- YTM renames its promo elements → add the new tag to `HIDE_SELECTORS`; text-based hiding still
+  catches app-handoff CTAs unless their wording changes (update `OPEN_APP_RE`).
+- Avoid adding generic selectors (e.g. `tp-yt-paper-dialog`) to CSS: that would hide sign-in/consent
+  dialogs too.
+
+---
+
+## 5. Bridge summary
+
+See [ARCHITECTURE.md](ARCHITECTURE.md) §5 for the full table. New modules must:
+
+1. Add a `Module` entry to `ScriptLoader.modules` with the right injection time/frame scope.
+2. Add its expected name to diagnostics automatically (derived from `ScriptLoader.modules`).
+3. Use only `window.webkit.messageHandlers.onlymusic.postMessage({...})` for page → native and a
+   namespaced `window.__onlymusic*` global for native → page.

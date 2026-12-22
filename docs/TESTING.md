@@ -1,0 +1,130 @@
+# Testing
+
+Device: **Kayla’s iPhone** (iPhone 14 Pro, iOS 27.4). Account: **free (ad-supported) Google
+account**. Build: `ONLYMUSIC_LAUNCH=0 scripts/run-device.sh` then open Onlymusic from the home
+screen (Debug configuration, inspectable from Safari).
+
+Before each device pass:
+
+```bash
+scripts/test-scripts.sh    # syntax + 4 harnesses (adblock, background, music, ui-cleanup)
+scripts/build.sh           # unsigned compile check
+```
+
+Record pass/fail and the diagnostics snapshot (`Copy diagnostics`) for any failure.
+
+---
+
+## Device pass log
+
+### 2026-12-22 — pass 1 (v0.1.0, build 1)
+
+- **Build / signing / install:** `ONLYMUSIC_LAUNCH=0 scripts/run-device.sh` built and signed with
+  Apple Development, installed `com.knath88.onlymusic` on Kayla’s iPhone (iPhone 14 Pro, iOS 27.4).
+- **Initial use:** app opened from the home screen and used on the device. User feedback:
+  “Awesome job seems to work great so far.”
+- **Confirmed:**
+  - app launches and is usable for YouTube Music playback in the shell (overall flow, per user);
+  - lock-screen / background use appeared to work during the pass (per user’s overall feedback).
+- **Not yet individually recorded:** each row of §1–§3 below (diagnostics snapshot values, exact
+  lock-screen controls tested, locked auto-advance count, free-account ad capture, `ssai` stat).
+  Fill these in on the next pass before claiming the rows device-confirmed.
+- **Open observation:** when launched from the Mac via `devicectl` during setup, the device showed
+  the native YouTube app in the foreground once with a “◀ Onlymusic” back breadcrumb. It did not
+  recur in the user’s own opening of the app, so it is recorded as a possible automatic app
+  hand-off to watch for. If reproducible, harden `BrowserController`’s navigation/popup policy or
+  the page-side `ytmusic` app-handoff script.
+
+---
+
+## 1. Install, page load, sign-in (Phase 1 — installed and in use; record rows)
+
+| # | Step | Expected |
+| --- | --- | --- |
+| 1.1 | Open Onlymusic from home screen | Loads `music.youtube.com` dark, header below the status bar, no white flash. |
+| 1.2 | Three-finger double tap | Diagnostics sheet opens. Scripts `adblock` v0.3.0, `background` v0.5.2, `music` v0.1.0, `ui-cleanup` v0.1.0 all green; content rules `active (8 rules)`. |
+| 1.3 | Scroll home | No “Open in app” / “Get the app” banner; no YTM promo mealbar/background promo. Normal album/playlist cards remain. |
+| 1.4 | Tap Sign in, complete Google login | Google account sheet/flow completes inside the app; returns to YouTube Music signed in. |
+| 1.5 | Open Library / a playlist / search | Pages render and navigate inside the same web view; back gesture works. |
+| 1.6 | Kill and relaunch the app | Still signed in; library loads. |
+| 1.7 | Tap an `Open in app` style link if one slips through, or inspect via Web Inspector | No hand-off to the native YouTube Music app / App Store; logs show `cancelled <scheme> navigation` or `blocked external host …`. |
+| 1.8 | Web Inspector console | `window.__onlymusic` exists (`version`, `getState()`), `window.__onlymusicBg`, `window.__onlymusicAds`, `window.__onlymusicCleanup` exist; `window.__onlymusic.hasPlayerApi()` is `true` once a track is playing. |
+
+## 2. Background playback and lock-screen remote (Phase 2)
+
+Run with Console.app or `log stream` open on process `Onlymusic` (see SETUP.md).
+
+| # | Step | Expected | Log / diagnostics evidence |
+| --- | --- | --- | --- |
+| 2.1 | Play a song; lock the screen | Audio continues without a gap; lockscreen shows artwork, title, artist, progress | `willResignActive: audioSession=ok leaveForeground -> true`; `remote-control: installed (web fallback) exclusive=1`; `now playing: published title=… state=playing`; `live=exclusive` on ticks |
+| 2.2 | On lock screen press pause, then play | Audio pauses; Now Playing shows paused; play resumes | `remote-control: pause received (web fallback)` / `-> handled`; pause sticks (no auto-resume) |
+| 2.3 | Scrub the lock-screen progress bar | Playback seeks; elapsed updates | `remote-control: seek(…) -> handled` |
+| 2.4 | Press next, then previous on lock screen | Track changes; metadata/artwork updates | `remote-control: next received (web fallback)` + `music: remote next`; `now playing: published` with new title |
+| 2.5 | Let 2–3 queued tracks auto-advance while locked | Audio keeps playing across boundaries; no stop at track end; lockscreen metadata follows | no long gap in resume retries; `now playing: published` changes title |
+| 2.6 | Unlock after ≥10 s of locked playback | App returns; web player clock matches what was heard; playback continues | `didBecomeActive (audio session restored to inactive mixable…)` |
+| 2.7 | Lock, then immediately pause from Dynamic Island / Control Center (< 1 s) | Pause sticks; does not get undone by the transition window | `skip:user-paused` style logs; `remote-control: pause received` |
+| 2.8 | Play, lock, call the phone (or trigger Siri), end the call | Playback resumes if the system grants `.shouldResume` | `audio interruption ended; shouldResume=true`; `resumed after audio interruption` |
+| 2.9 | Listen for 30+ minutes locked (or leave a queue running) | No “Are you there?” pause; no ghost-playing (UI playing but silent); session survives | no `stalled: video reports playing` loop left unresolved; `music: auto-continued` if a prompt appeared |
+| 2.10 | Background for 2+ minutes, then return | App not killed; playback state intact | background task held ~28 s then audio background mode keeps app alive |
+
+YTM-specific things to verify while debugging §2:
+
+- The web `<video>` is still the audible element (Web Inspector: `document.querySelector('video').paused`).
+- `window.__onlymusic.getState()` returns `title`/`artist` from `playerApi.getVideoData()`. If the
+  lock-screen title is empty but audio plays, the metadata extraction in
+  `WebFallbackRemoteControl.nowPlayingJS` needs a selector update (see USERSCRIPTS §3).
+- Background resume must find the player even while the page renders the “Are you there?” prompt.
+
+## 3. Ad blocking on the free account (Phase 3)
+
+Use a mix that reliably triggers ads on a free account: a few popular tracks, an album/playlist
+with multiple tracks, and a radio/mix (auto-advance).
+
+| # | Step | Expected | Evidence |
+| --- | --- | --- | --- |
+| 3.1 | Play a playlist/radio for 3–5 tracks | No audio ad, no video ad, no ad countdown; track starts directly | Diagnostics `adblock` stats `pruned`/`blocked` increase; `stats: pruned=… blocked=… dismissed=…` logs |
+| 3.2 | Web Inspector → Network → filter `player` while a track starts | Player response reaching the player has no `adPlacements` / `playerAds` / `adSlots` / `adBreakHeartbeatParams` (`window.__onlymusicAds.blocked`), whereas a raw request copy before pruning may contain them | record the key names seen for RESEARCH.md |
+| 3.3 | Feed home/search/next responses | YTM promo/ad renderers are absent or hidden; normal cards still show | `FEED_AD_RENDERER_KEYS` hit stats |
+| 3.4 | If an ad ever starts playing | App logs an ad state (fallback check), stays responsive; record track/ad | `getPresentingPlayerType() === 2` or `ad-showing`; check `ssai` stat |
+| 3.5 | Anti-adblock / “still watching” prompt | Automatically dismissed or continued; playback carries on | `dismissed ad-block enforcement dialog`, `auto-continued "still watching?" prompt`, `music: auto-continued …` |
+| 3.6 | Track auto-advance on a free account | After the last track, YTM radio continues; no prompt stops it | `music: track: "…"` debug logs |
+
+If no ad is ever served during the test, say so in the result: the response-pruning path is then
+verified only by the harness (`adblock.test.mjs`) and by inspecting a raw player response. Try a
+different network/account/time or a known ad-heavy track before concluding.
+
+## 4. Cleanup and polish (Phase 4)
+
+| # | Step | Expected |
+| --- | --- | --- |
+| 4.1 | Browse home, explore, library, search | No promo mealbar / background promo / guide sign-in promo; no “Get YouTube Music Premium” guide entry |
+| 4.2 | Visible CTA labels are hidden only when the whole label matches | A playlist/song named “Open in app” or “Playlist” is not hidden; search/menu/sign-in buttons still work |
+| 4.3 | Reload from diagnostics | Page reloads, still signed in, scripts reinstall (diagnostics install count increments) |
+| 4.4 | Copy diagnostics | Plain-text snapshot copies; includes versions, URLs, stats, last logs |
+| 4.5 | Sleep timer (once implemented) | Pauses playback at the chosen time (within ~1 s) and can be cancelled |
+
+## 5. Native AVPlayer / gapless (Phase 5, when implemented)
+
+Use the acceptance table in [NATIVE_AUDIO.md](NATIVE_AUDIO.md) §5 (N0–N5). Baseline rule: any
+failure in a native milestone must land back on web playback at the same position with lock-screen
+controls still working.
+
+---
+
+## Harness reference
+
+```bash
+node scripts/tests/adblock.test.mjs Onlymusic/Scripts/adblock.js
+node scripts/tests/background.test.mjs Onlymusic/Scripts/background.js   # ~10 s
+node scripts/tests/music.test.mjs Onlymusic/Scripts/music.js               # ~3 s
+node scripts/tests/ui-cleanup.test.mjs Onlymusic/Scripts/ui-cleanup.js
+```
+
+- `background.test.mjs` and `adblock.test.mjs` are Onlyu’s harnesses with the bridge/global names
+  updated to `onlymusic`.
+- `music.test.mjs` covers playerApi transport, remote next/previous, “Are you there?” click and
+  state reporting; it uses fake timers via real short waits and exits explicitly.
+- `ui-cleanup.test.mjs` covers style injection, forced dark, label-based hiding and idempotence.
+
+Test harnesses run in Node with hand-written DOM stubs; they verify script logic, not WebKit
+behaviour. Device checks in §1–§4 are authoritative.

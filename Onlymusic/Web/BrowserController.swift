@@ -1,0 +1,228 @@
+import UIKit
+import WebKit
+
+/// Root view hosting the single YouTube Music web view.
+final class BrowserRootView: UIView {
+    var onLayout: (() -> Void)?
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        onLayout?()
+    }
+}
+
+/// Owns the single `WKWebView` that displays `music.youtube.com`.
+///
+/// Onlymusic is web-native: YouTube Music's own mobile web app is the entire UI (home,
+/// search, library, queue, player bar) and these injected scripts add the capabilities the
+/// page cannot provide on a phone browser:
+///  - `adblock.js` prunes ad metadata from InnerTube responses before the player reads it;
+///  - `background.js` + `BackgroundPlaybackKeeper` keep playback alive in the background and
+///    cooperate with lock-screen remote commands (`WebFallbackRemoteControl`);
+///  - `music.js` handles YouTube Music specifics (idle prompt, `_lact`, playerApi transport);
+///  - `ui-cleanup.js` hides promo banners and "Open in app" links.
+///
+/// There is deliberately no second web view, no native tab bar, no custom queue and no
+/// native AVPlayer here yet. See docs/ARCHITECTURE.md §8 for the planned native audio phase.
+@MainActor
+final class BrowserController: NSObject {
+    static let startURL = URL(string: "https://music.youtube.com/")!
+    private static let allowedSchemes: Set<String> = ["http", "https", "about", "blob", "data"]
+    /// Hosts that would take the user out of the music experience (App Store / Play Store
+    /// "get the app" links promoted on the mobile page).
+    private static let blockedHostSuffixes: [String] = [
+        "apps.apple.com", "itunes.apple.com", "play.google.com"
+    ]
+
+    let rootView = BrowserRootView()
+    let webView: WKWebView
+
+    /// Set by `BrowserModel`: presents the hidden diagnostics sheet.
+    var onHiddenDiagnosticsGesture: (() -> Void)?
+
+    private let diagnostics: DiagnosticsStore
+    private let scriptLoader = ScriptLoader()
+    private var backgroundKeeper: BackgroundPlaybackKeeper!
+    private var ruleList: WKContentRuleList?
+
+    init(diagnostics: DiagnosticsStore) {
+        self.diagnostics = diagnostics
+        let configuration = WebViewConfigurationBuilder.makeConfiguration(scriptLoader: scriptLoader)
+        let webView = WKWebView(frame: .zero, configuration: configuration)
+        self.webView = webView
+        super.init()
+
+        // Keeps web audio alive in the background and owns the lock-screen controls.
+        backgroundKeeper = BackgroundPlaybackKeeper(
+            webViewProvider: { [weak self] in self?.webView },
+            diagnostics: diagnostics
+        )
+
+        configuration.userContentController.add(
+            WeakScriptMessageHandler(self),
+            name: WebViewConfigurationBuilder.bridgeName
+        )
+        configure(webView)
+
+        rootView.backgroundColor = .black
+        webView.frame = rootView.bounds
+        webView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        rootView.addSubview(webView)
+
+        installHiddenDiagnosticsGesture()
+        loadStartPage()
+    }
+
+    private func configure(_ wv: WKWebView) {
+        wv.navigationDelegate = self
+        wv.uiDelegate = self
+        wv.allowsBackForwardNavigationGestures = true
+        wv.isOpaque = false
+        wv.backgroundColor = .black
+        wv.scrollView.backgroundColor = .black
+        wv.scrollView.contentInsetAdjustmentBehavior = .never
+        wv.overrideUserInterfaceStyle = .dark
+        #if DEBUG
+        if #available(iOS 16.4, *) { wv.isInspectable = true }
+        #endif
+    }
+
+    /// Compiles/loads the ad-blocking rule list first, then loads YouTube Music's mobile web app.
+    private func loadStartPage() {
+        ContentRuleStore.load { [weak self] ruleList, ruleCount in
+            Task { @MainActor in
+                guard let self else { return }
+                if let ruleList {
+                    self.ruleList = ruleList
+                    self.webView.configuration.userContentController.add(ruleList)
+                    self.diagnostics.setContentRules(.active(ruleCount: ruleCount))
+                } else {
+                    self.diagnostics.setContentRules(.failed)
+                }
+                self.webView.load(URLRequest(url: Self.startURL))
+            }
+        }
+    }
+
+    func reload() {
+        webView.reload()
+    }
+
+    private func isBlockedExternalHost(_ url: URL) -> Bool {
+        guard let host = url.host?.lowercased() else { return false }
+        return Self.blockedHostSuffixes.contains { host == $0 || host.hasSuffix("." + $0) }
+    }
+
+    // MARK: Hidden diagnostics gesture (three-finger double tap)
+
+    private func installHiddenDiagnosticsGesture() {
+        let gesture = UITapGestureRecognizer(target: self, action: #selector(handleHiddenDiagnosticsGesture(_:)))
+        gesture.numberOfTouchesRequired = 3
+        gesture.numberOfTapsRequired = 2
+        gesture.cancelsTouchesInView = false
+        gesture.delaysTouchesBegan = false
+        gesture.delaysTouchesEnded = false
+        gesture.delegate = self
+        rootView.addGestureRecognizer(gesture)
+    }
+
+    @objc private func handleHiddenDiagnosticsGesture(_ recognizer: UITapGestureRecognizer) {
+        guard recognizer.state == .ended else { return }
+        Log.diagnostics.info("hidden diagnostics gesture recognised")
+        onHiddenDiagnosticsGesture?()
+    }
+}
+
+// MARK: - WKNavigationDelegate
+
+extension BrowserController: WKNavigationDelegate {
+    func webView(_ webView: WKWebView,
+                 decidePolicyFor navigationAction: WKNavigationAction,
+                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        guard let url = navigationAction.request.url, let scheme = url.scheme?.lowercased() else {
+            decisionHandler(.allow)
+            return
+        }
+        guard Self.allowedSchemes.contains(scheme) else {
+            // Never hand off to the native YouTube Music app, Safari, Google Chrome, or a
+            // custom URL scheme the page tries to open.
+            Log.web.info("cancelled navigation to scheme \(scheme, privacy: .public)")
+            diagnostics.appendLog(script: "web", level: "info", message: "cancelled \(scheme) navigation")
+            decisionHandler(.cancel)
+            return
+        }
+        if isBlockedExternalHost(url) {
+            // "Get the app" links to the App Store / Play Store stay out of the shell.
+            diagnostics.appendLog(script: "web", level: "debug", message: "blocked external host \(url.host ?? "-")")
+            decisionHandler(.cancel)
+            return
+        }
+        decisionHandler(.allow)
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        diagnostics.notePageFinished(url: webView.url?.absoluteString)
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        Log.web.error("navigation failed: \(error.localizedDescription, privacy: .public)")
+        diagnostics.appendLog(script: "web", level: "error", message: "navigation failed: \(error.localizedDescription)")
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        // Cancelled navigations (our own scheme/host cancellations) are not failures.
+        let nsError = error as NSError
+        if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled { return }
+        if nsError.domain == "WebKitErrorDomain" && nsError.code == 102 { return }
+        Log.web.error("provisional navigation failed: \(error.localizedDescription, privacy: .public)")
+        diagnostics.appendLog(script: "web", level: "error", message: "load failed: \(error.localizedDescription)")
+    }
+}
+
+// MARK: - WKUIDelegate
+
+extension BrowserController: WKUIDelegate {
+    func webView(_ webView: WKWebView,
+                 createWebViewWith configuration: WKWebViewConfiguration,
+                 for navigationAction: WKNavigationAction,
+                 windowFeatures: WKWindowFeatures) -> WKWebView? {
+        // Only popups (`target="_blank"`, `window.open`) with no target frame reach this delegate.
+        guard navigationAction.targetFrame == nil, let url = navigationAction.request.url else { return nil }
+        let scheme = url.scheme?.lowercased() ?? ""
+        guard Self.allowedSchemes.contains(scheme), !isBlockedExternalHost(url) else {
+            Log.web.info("cancelled popup to \(url.host ?? scheme, privacy: .public)")
+            return nil
+        }
+        // Ignore the initial about:blank window some popups open before navigating: loading it in
+        // the main web view would replace the current page with a blank one.
+        if scheme == "about" { return nil }
+        // Google sign-in and other popups open in the same web view (single-view shell).
+        Log.web.info("popup loaded in same web view: \(url.host ?? "-", privacy: .public)")
+        diagnostics.appendLog(script: "web", level: "info", message: "popup loaded in same web view (\(url.host ?? "-"))")
+        webView.load(URLRequest(url: url))
+        return nil
+    }
+}
+
+// MARK: - WKScriptMessageHandler
+
+extension BrowserController: WKScriptMessageHandler {
+    func userContentController(_ userContentController: WKUserContentController,
+                               didReceive message: WKScriptMessage) {
+        guard message.name == WebViewConfigurationBuilder.bridgeName else { return }
+        guard let bridgeMessage = BridgeMessage(body: message.body) else {
+            Log.bridge.error("undecodable bridge payload: \(String(describing: message.body), privacy: .public)")
+            return
+        }
+        diagnostics.record(bridgeMessage)
+    }
+}
+
+// MARK: - UIGestureRecognizerDelegate
+
+extension BrowserController: UIGestureRecognizerDelegate {
+    /// The hidden three-finger double tap must not block YouTube Music's own taps and scroll gestures.
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        true
+    }
+}
