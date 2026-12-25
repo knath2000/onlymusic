@@ -9,23 +9,23 @@ import WebKit
 /// own Now Playing, so a lock-screen press would be lost. This controller owns the lock screen
 /// for that path:
 ///   - relies on the single non-mixable playback category configured at launch (no lock-time
-///     session upgrade/flip) and publishes `MPNowPlayingInfoCenter` metadata/state from the
-///     page every 500 ms;
+///     session upgrade/flip). It reads the page every 1 s while playing (5 s while paused) and
+///     publishes to `MPNowPlayingInfoCenter` only when something changed;
 ///   - installs `MPRemoteCommandCenter` play/pause/toggle/seek/next/previous handlers and
 ///     forwards them to the injected scripts (`background.js`'s remotePause/Play/Toggle/Seek,
 ///     `music.js`'s remoteNext/remotePrev);
 ///   - loads artwork from YouTube Music's current artwork URL for the lock screen.
 ///
-/// `BackgroundPlaybackKeeper` installs this when the app leaves the foreground while web
-/// playback is running and uninstalls it on returning. A future native AVPlayer owner should
+/// `BackgroundPlaybackKeeper` installs this when the app leaves the foreground with a track
+/// loaded, playing or paused, and uninstalls it on returning. A future native AVPlayer owner should
 /// take over these commands (this controller is the web-fallback owner).
 @MainActor
 final class WebFallbackRemoteControl {
     private static let pauseJS = "(function(){try{return !!(window.__onlymusicBg && window.__onlymusicBg.remotePause && window.__onlymusicBg.remotePause());}catch(e){return false;}})()"
     private static let playJS = "(function(){try{return !!(window.__onlymusicBg && window.__onlymusicBg.remotePlay && window.__onlymusicBg.remotePlay());}catch(e){return false;}})()"
     private static let toggleJS = "(function(){try{return !!(window.__onlymusicBg && window.__onlymusicBg.remoteToggle && window.__onlymusicBg.remoteToggle());}catch(e){return false;}})()"
-    private static let nextJS = "(function(){try{return !!(window.__onlymusic && window.__onlymusic.remoteNext && window.__onlymusic.remoteNext());}catch(e){return false;}})()"
-    private static let previousJS = "(function(){try{return !!(window.__onlymusic && window.__onlymusic.remotePrevious && window.__onlymusic.remotePrevious());}catch(e){return false;}})()"
+    private static let nextJS = "(function(){try{window.__onlymusicBg&&window.__onlymusicBg.remoteSkip&&window.__onlymusicBg.remoteSkip();return !!(window.__onlymusic && window.__onlymusic.remoteNext && window.__onlymusic.remoteNext());}catch(e){return false;}})()"
+    private static let previousJS = "(function(){try{window.__onlymusicBg&&window.__onlymusicBg.remoteSkip&&window.__onlymusicBg.remoteSkip();return !!(window.__onlymusic && window.__onlymusic.remotePrevious && window.__onlymusic.remotePrevious());}catch(e){return false;}})()"
 
     /// Reads title/artist/artwork and the playback clock. Prefers YouTube Music's `playerApi`
     /// (`ytmusic-player.playerApi`, falling back to `#movie_player`), then the player bar DOM,
@@ -58,8 +58,15 @@ final class WebFallbackRemoteControl {
           if(!artist){var ae=bar.querySelector('.subtitle, .byline, .artist, [slot="byline"], .content-info-wrapper .subtitle');if(ae)artist=(ae.textContent||'').trim();}
         }catch(e){}}
       }
+      var videoId='',buffering=!!(v&&v.readyState<3),ended=!!(v&&v.ended),endOfQueue=false,intent=false;
+      if(api){
+        try{var vd=api.getVideoData&&api.getVideoData();if(vd)videoId=vd.video_id||vd.videoId||'';}catch(e){}
+        try{var st=Number(api.getPlayerState&&api.getPlayerState());if(st===3)buffering=true;if(st===0)ended=true;}catch(e){}
+      }
+      try{var q=document.querySelectorAll('ytmusic-player-queue-item');endOfQueue=q.length>0&&q[q.length-1].hasAttribute('selected');}catch(e){}
+      try{var bg=window.__onlymusicBg;intent=!!(bg&&bg.shouldBePlaying&&bg.shouldBePlaying());}catch(e){}
       if(!title){title=(document.title||'').replace(/\\s*-\\s*YouTube Music\\s*$/,'');}
-      return JSON.stringify({title:String(title),artist:String(artist),artwork:String(artwork),duration:duration,elapsed:elapsed,playing:playing,rate:rate});
+      return JSON.stringify({title:String(title),artist:String(artist),artwork:String(artwork),duration:duration,elapsed:elapsed,playing:playing,rate:rate,videoId:String(videoId),buffering:buffering,ended:ended,endOfQueue:endOfQueue,intent:intent});
     }catch(e){return '';}})()
     """
 
@@ -73,9 +80,24 @@ final class WebFallbackRemoteControl {
     private var nowPlayingLoggedKey: String?
     private var lastExclusiveOK: Bool?
 
+    /// What the system was last told, to publish only real changes.
+    private var published: (signature: String, elapsed: Double, rate: Double, at: Date)?
+    private var trackKey: String?
+    private var safetyCheckAt = Date.distantPast
+    private var pollInterval: Duration = .seconds(1)
+
     private var artwork: MPMediaItemArtwork?
-    private var artworkSource: String?
+    private var artworkKey: String?
+    private var artworkAttempts = 0
+    private var artworkRetryAt: Date?
     private var artworkTask: Task<Void, Never>?
+
+    /// Keeps the app alive across a slow track change while locked.
+    private lazy var trackGuard = TrackAdvanceGuard(
+        play: { [weak self] in self?.evaluateRemote(Self.playJS, label: "guard play") },
+        next: { [weak self] in self?.evaluateRemote(Self.nextJS, label: "guard next") },
+        log: { [weak self] in self?.log($0) }
+    )
 
     init(
         webViewProvider: @escaping () -> WKWebView?,
@@ -97,11 +119,11 @@ final class WebFallbackRemoteControl {
         // interrupts its audio and causes the audible pause.
         let exclusiveOK = PlaybackAudioSession.categoryIsExclusive
         lastExclusiveOK = exclusiveOK
+        safetyCheckAt = Date()
         log("remote-control: installed (web fallback) exclusive=\(exclusiveOK ? 1 : 0) " +
             "session=\(PlaybackAudioSession.statusText())",
             level: exclusiveOK ? "info" : "warn")
         startRefresh()
-        Task { [weak self] in await self?.publishNowPlayingNow() }
     }
 
     /// Called on returning to the foreground: drop our targets, clear Now Playing and stop
@@ -115,38 +137,44 @@ final class WebFallbackRemoteControl {
         artworkTask = nil
         removeTargets()
         clearNowPlaying()
-        artwork = nil
-        artworkSource = nil
+        trackGuard.reset()
+        trackKey = nil
+        clearArtwork()
         log("remote-control: removed")
     }
 
+    /// Publishes now, then keeps polling.
     private func startRefresh() {
         refreshTask?.cancel()
         refreshTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
-                do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
-                guard let self, !Task.isCancelled, self.active else { return }
-                // WKWebView can wipe remote-command targets when its media state changes;
-                // remove only our own stored tokens and re-add them.
-                self.refreshTargets()
-                // Only restore the stable category if it actually drifted (e.g. WebKit reset
-                // the shared session). Never call setCategory/setActive every tick: the normal
-                // case must leave WebKit's active audio session completely untouched.
+                guard let self, self.active else { return }
+                // Only restore the stable category if it actually drifted, and only take the
+                // session back if music is meant to be on. Otherwise leave it untouched.
                 if !PlaybackAudioSession.categoryIsExclusive {
-                    let ok = PlaybackAudioSession.activate()
-                    self.lastExclusiveOK = ok
-                    self.log("remote-control: playback session restored after drift ok=\(ok ? 1 : 0) " +
-                        "session=\(PlaybackAudioSession.statusText())", level: ok ? "info" : "warn")
+                    PlaybackAudioSession.reapplyCategory()
+                    if self.published?.rate ?? 0 > 0 {
+                        let ok = PlaybackAudioSession.activate()
+                        self.lastExclusiveOK = ok
+                        self.log("remote-control: playback session restored after drift ok=\(ok ? 1 : 0) " +
+                            "session=\(PlaybackAudioSession.statusText())", level: ok ? "info" : "warn")
+                    }
                 }
                 await self.publishNowPlayingNow()
+                do { try await Task.sleep(for: self.pollInterval) } catch { return }
             }
         }
     }
 
+    /// WKWebView can wipe remote-command targets when its media state changes. New targets are
+    /// added before the old ones are removed so there is never a gap.
     private func refreshTargets() {
         guard active else { return }
-        removeTargets()
+        let old = remoteCommandTokens
+        remoteCommandTokens = []
         installTargets()
+        for (command, token) in old { command.removeTarget(token) }
+        safetyCheckAt = Date()
     }
 
     private func installTargets() {
@@ -213,6 +241,12 @@ final class WebFallbackRemoteControl {
         let elapsed: Double
         let rate: Double
         let playing: Bool
+        let videoId: String
+        let buffering: Bool
+        let ended: Bool
+        let endOfQueue: Bool
+        /// background.js says background audio is meant to be running.
+        let intent: Bool
     }
 
     private func queryNowPlaying() async -> NowPlayingSnapshot? {
@@ -237,7 +271,12 @@ final class WebFallbackRemoteControl {
                 duration: duration.isFinite ? max(0, duration) : 0,
                 elapsed: elapsed.isFinite ? max(0, elapsed) : 0,
                 rate: rate.isFinite && rate > 0 ? rate : 1,
-                playing: playing
+                playing: playing,
+                videoId: obj["videoId"] as? String ?? "",
+                buffering: (obj["buffering"] as? NSNumber)?.boolValue ?? false,
+                ended: (obj["ended"] as? NSNumber)?.boolValue ?? false,
+                endOfQueue: (obj["endOfQueue"] as? NSNumber)?.boolValue ?? false,
+                intent: (obj["intent"] as? NSNumber)?.boolValue ?? false
             )
         } catch {
             return nil
@@ -249,13 +288,28 @@ final class WebFallbackRemoteControl {
         guard let snap = await queryNowPlaying() else { return }
         guard active else { return }
 
-        // Start loading new artwork when the track's image changes. When the image arrives
-        // the next publish includes it; until then the previous artwork is not reused.
-        if !snap.artworkURL.isEmpty, snap.artworkURL != artworkSource {
-            artworkSource = snap.artworkURL
-            artwork = nil
-            loadArtwork(from: snap.artworkURL)
+        pollInterval = .seconds(snap.playing || snap.intent ? 1 : 5)
+        trackGuard.update(.init(
+            intent: snap.intent, playing: snap.playing, buffering: snap.buffering, ended: snap.ended,
+            endOfQueue: snap.endOfQueue, videoId: snap.videoId, elapsed: snap.elapsed, duration: snap.duration
+        ))
+
+        let now = Date()
+        let track = snap.videoId.isEmpty ? "\(snap.title)|\(snap.artist)" : snap.videoId
+        let trackChanged = track != trackKey
+        trackKey = track
+        let safetyDue = now.timeIntervalSince(safetyCheckAt) >= 10
+        if trackChanged || safetyDue { refreshTargets() }
+        updateArtwork(track: track, url: snap.artworkURL, now: now)
+
+        let rate = snap.playing ? snap.rate : 0
+        let signature = "\(track)|\(snap.title)|\(snap.artist)|\(snap.playing)|\(snap.rate)|" +
+            "\(Int(snap.duration.rounded()))|\(artwork != nil)"
+        if let last = published, last.signature == signature, !safetyDue,
+           abs(snap.elapsed - (last.elapsed + now.timeIntervalSince(last.at) * last.rate)) <= 1.5 {
+            return
         }
+        published = (signature, snap.elapsed, rate, now)
 
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: snap.title.isEmpty ? "Onlymusic" : snap.title,
@@ -286,22 +340,46 @@ final class WebFallbackRemoteControl {
         }
     }
 
-    private func loadArtwork(from urlString: String) {
+    private func clearArtwork() {
         artworkTask?.cancel()
+        artworkTask = nil
+        artwork = nil
+        artworkKey = nil
+        artworkAttempts = 0
+        artworkRetryAt = nil
+    }
+
+    /// Artwork belongs to one track: cleared when it changes, retried up to 3 times.
+    private func updateArtwork(track: String, url: String, now: Date) {
+        let key = "\(track)|\(url)"
+        if key != artworkKey {
+            clearArtwork()
+            artworkKey = key
+            loadArtwork(from: url, key: key)
+        } else if let retryAt = artworkRetryAt, now >= retryAt {
+            artworkRetryAt = nil
+            loadArtwork(from: url, key: key)
+        }
+    }
+
+    private func loadArtwork(from urlString: String, key: String) {
         guard let url = URL(string: urlString), ["http", "https"].contains(url.scheme?.lowercased() ?? "") else {
             return
         }
+        artworkAttempts += 1
         artworkTask = Task { @MainActor [weak self] in
-            guard let self else { return }
             do {
                 let (data, _) = try await URLSession.shared.data(from: url)
-                guard !Task.isCancelled, let image = UIImage(data: data) else { return }
-                guard self.active, self.artworkSource == urlString else { return }
+                guard let self, !Task.isCancelled, self.active, self.artworkKey == key else { return }
+                guard let image = UIImage(data: data) else { throw URLError(.cannotDecodeContentData) }
                 self.artwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
                 self.log("artwork: loaded (\(Int(image.size.width))x\(Int(image.size.height)))")
                 await self.publishNowPlayingNow()
             } catch {
-                guard !Task.isCancelled else { return }
+                guard let self, !Task.isCancelled, self.artworkKey == key else { return }
+                if self.artworkAttempts <= 3 {
+                    self.artworkRetryAt = Date().addingTimeInterval(Double(self.artworkAttempts) * 2)
+                }
                 self.log("artwork: load failed (\(error.localizedDescription))", level: "warn")
             }
         }
@@ -314,6 +392,7 @@ final class WebFallbackRemoteControl {
         center.playbackState = .stopped
         nowPlayingPublished = false
         nowPlayingLoggedKey = nil
+        published = nil
         log("now playing: cleared (web fallback)")
     }
 
@@ -347,7 +426,8 @@ final class WebFallbackRemoteControl {
                 if handled {
                     // Give the page a moment to update its media element, then refresh Now Playing.
                     try? await Task.sleep(for: .milliseconds(150))
-                    await self.publishNowPlayingNow()
+                    // Publish again and pick up the new poll rate.
+                    if self.active { self.startRefresh() }
                 }
             } catch {
                 self.log("remote-control: \(label) JS failed: \(error.localizedDescription)")

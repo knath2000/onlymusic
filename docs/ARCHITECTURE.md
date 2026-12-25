@@ -129,34 +129,44 @@ Native drives the page only through namespaced globals:
 - `UIBackgroundModes = [audio]` in `Config/Info.plist`.
 - One stable category: `.playback` / `.moviePlayback` **without** `.mixWithOthers`, configured at launch while inactive. WebKit activates the shared session when media starts; no lock-time category upgrade/flip.
 - `activate()` re-applies that same category only if it drifted (e.g. media-services reset) and calls `setActive(true)`. Never falls back to a different category.
-- `deactivateIfIdle()` on returning to the foreground **only when nothing is playing** (`.notifyOthersOnDeactivation`). Never deactivate/re-categorize while WebKit is rendering audio: that interrupts the pipeline (video stays `paused=false` but audio goes silent ~1 s).
+- `deactivateIfIdle()` 10 s after returning from the background, **only when nothing has played** (`.notifyOthersOnDeactivation`). Never deactivate/re-categorize while WebKit is rendering audio: that interrupts the pipeline (video stays `paused=false` but audio goes silent ~1 s).
 
 ### `BackgroundPlaybackKeeper`
 
 | Notification | Action |
 | --- | --- |
-| `willResignActive` | Do not touch the audio session (category fixed at launch, WebKit's active session left alone); call `__onlymusicBg.leaveForeground()` async (snapshots whether playback was running); if playing, `WebFallbackRemoteControl.install()`. |
-| `didEnterBackground` | No audio-session call; begin a `Onlymusic.KeepPlaying` background task held up to 28 s; call `__onlymusicBg.resume()` immediately and every 150 ms for 20 attempts (skipped while an audio interruption is active); log if JS evaluation fails. |
-| `willEnterForeground` | Cancel the resume loop, end the background task. Do not re-activate in the foreground. |
-| `didBecomeActive` | Uninstall remote control (clears Now Playing), call `__onlymusicBg.enterForeground()`, and `deactivateIfIdle()` only if nothing is still playing. Never deactivates while playing. |
-| `interruption .began` | Set the interruption-active flag (native + `__onlymusicBg.setInterruptionActive(true)` so pause-net/self-heal/resume defer), then remember `wasPlayingAtInterruption` via `__onlymusicBg.isPlaying()`. |
-| `interruption .ended` | Clear the interruption flag; if `.shouldResume`, re-activate the same playback session (no category change) and, if it was playing, call `__onlymusicBg.resumeAfterInterruption()`. |
-| route change / media-services reset | Log route changes; on media-services reset re-apply the single playback session. |
+| `willResignActive` | Do not touch the audio session; `__onlymusicBg.leaveForeground()` (snapshots whether playback was running); `WebFallbackRemoteControl.install()` if a track is loaded, playing or paused. |
+| `didEnterBackground` | No audio-session call; begin the `Onlymusic.KeepPlaying` background task (up to 28 s); `__onlymusicBg.resume()` immediately and every 150 ms for 20 attempts (skipped during an interruption). |
+| `willEnterForeground` | Cancel the resume loop, end the background task. |
+| `didBecomeActive` | Uninstall remote control, `__onlymusicBg.enterForeground()`. After a real trip to the background, release the session only once nothing has played for 10 s. |
+| `interruption .began` | `__onlymusicBg.setInterruptionActive(true)`, which stands the resume paths down and returns whether to resume later. |
+| `interruption .ended` | Waits for `.began` to finish; clears the flag; if `.shouldResume`, re-activates the session and, if wanted, `resumeAfterInterruption()`. |
+| route change | `.oldDeviceUnavailable` from headphones, Bluetooth, car or USB audio → `__onlymusicBg.outputLost()` (pause and stay paused). |
+| media-services reset | Re-apply the category; activate only if music was meant to be playing. |
 
-Page side (`background.js`, forked): visibility spoof; lifecycle events swallowed; 3 s transition window; page-side 250 ms self-heal + stall watchdog (ghost playing: `paused=false` but `currentTime` frozen → `pause()+play()` kick, then pause if unrecoverable); explicit user pauses (`remotePause`) are respected and never undone; remote play/seek.
+All notifications and background-task expirations are handled synchronously on the main actor. A transition counter is bumped on every resign/active event, and async work from an older one stops (a quick Control Center peek cannot leave the lock-screen controls installed in the foreground).
+
+Page side (`background.js`): visibility spoof; lifecycle events swallowed; 3 s transition window (replayed at once for 1.6 s, then only after a 250 ms settle so an interruption can arrive first); self-heal and stall watchdog; real pauses (tap, lock screen, lost output, interruption) are never undone.
 
 ### `WebFallbackRemoteControl`
 
-- **Install** when leaving the foreground while playing: add `MPRemoteCommandCenter` targets for play/pause/toggle/seek/next/previous; do not touch the audio session; start the 500 ms refresh loop (re-add targets in case WKWebView wipes them, restore the category only if it actually drifted, republish Now Playing).
-- **Now Playing snapshot** (`nowPlayingJS`): prefers `ytmusic-player.playerApi` (`getVideoData`, `getCurrentTime`, `getDuration`, `getPlayerState`), then the `<video>` element, then `ytmusic-player-bar` DOM, then `navigator.mediaSession.metadata`/`document.title`. Includes artwork URL (from `mediaSession.metadata.artwork`, last entry). Artwork is fetched once per URL and published as `MPMediaItemArtwork`.
-- **Remote commands**: play/pause/toggle → `__onlymusicBg.remote*`; seek → `__onlymusicBg.remoteSeek(t)`; next/previous → `__onlymusic.remoteNext()/remotePrevious()`. After handling, refresh Now Playing after 150 ms.
-- **Uninstall** on foreground return: remove targets, clear Now Playing/artwork.
+- **Install** when leaving the foreground with a track loaded. `MPRemoteCommandCenter` targets are added once and re-added only on a track change or every 10 s (new ones before old ones are removed).
+- **Refresh:** reads the page every 1 s while playing and 5 s while paused; publishes only when track, state, rate or artwork changes, elapsed drifts by more than 1.5 s, or on the 10 s safety check. Artwork belongs to one video ID and is retried up to 3 times.
+- **Remote commands**: play/pause/toggle/seek → `__onlymusicBg.remote*` (play and seek go through `playerApi`); next/previous → `remoteSkip()` then `__onlymusic.remoteNext()/remotePrevious()`.
+- **`TrackAdvanceGuard`:** while locked and meant to be playing, holds a short background task when a track is about to end or is buffering. Stuck for 5 s → `play()` once, then `next()` once, then stop. Inactive after a user pause, lost output, interruption or the end of the queue.
+- **Uninstall** on foreground return: remove targets, clear Now Playing and artwork.
+
+### Page recovery and navigation
+
+- Web content process terminated → `PageRecovery` reloads the track, seeks to the last position (reported every 5 s by `music.js`) and plays only if it was playing; if iOS refuses, the page is paused.
+- Nothing loaded and the load fails → `OfflineView` with Retry, retried automatically by `NWPathMonitor`.
+- YouTube and Google sign-in/consent hosts stay in the web view; other tapped links and popups open in `SFSafariViewController`. Tapped cross-host internal links are loaded by the app so iOS does not hand them to the native app.
 
 Device findings inherited from Onlyu (same audio stack, same iOS): a mixable session receives no remote commands; lock/background can produce multiple WebKit pauses up to ~1.5 s after `willResignActive` (hence the 3 s transition window); holding the background task ~28 s is needed for WebKit's background audio to take over; a stall watchdog is needed for ghost-playing. The earlier lock-time exclusive upgrade + 500 ms re-assert was **removed after the 2026-12-22 device finding**: switching category on WebKit's active session caused an `AVAudioSession` interruption and an audible ~1 s gap while the element still reported `paused=false`. Keeping one non-mixable session from launch fixed it (verified on device; see RESEARCH §4 and TESTING pass 2).
 
 ### YTM-specific background hooks
 
-- `music.js` clicks the affirmative button of `ytmusic-you-there-renderer` / `yt*-confirm-dialog-renderer` prompts (whole-label match only) and refreshes `window._lact` every 60 s.
+- `music.js` answers idle prompts only (`ytmusic-you-there-renderer`, or a confirm dialog with idle wording; whole-label match) and refreshes `window._lact` every 60 s.
 - `music.js` transport uses the player API rather than button selectors for play/pause/seek/next/previous.
 
 ## 8. Native AVPlayer / gapless integration points

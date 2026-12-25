@@ -16,12 +16,15 @@
 //      Dynamic Island tap pauses media as the app activates) is undone if the video was
 //      playing in the background; a pause made earlier is respected.
 //   5. Native API on window.__onlymusicBg: leaveForeground(), enterForeground(), resume(),
-//      isPlaying(), resumeAfterInterruption(), remotePause(), remotePlay(), remoteToggle(),
-//      remoteSeek(t).
+//      isPlaying(), setInterruptionActive(b), resumeAfterInterruption(), outputLost(),
+//      remotePause(), remotePlay(), remoteToggle(), remoteSeek(t), remoteSkip(),
+//      hasTrack(), shouldBePlaying().
+//   6. Real pauses always win (v0.6.0): a tap on the page, a lock-screen press, headphones
+//      removed or an audio interruption are never undone by the transition paths.
 (function () {
   'use strict';
 
-  var VERSION = '0.5.3';
+  var VERSION = '0.6.0';
 
   function post(payload) {
     try {
@@ -71,8 +74,23 @@
   var SLOW_TRANSITION_TOLERANCE_MS = 3500;     // slow swipe: pause may precede willResignActive by up to ~3.5 s
   var USER_INTERACTION_LOOKBACK_MS = 1200;     // an in-page tap/click this close before the pause marks it user-initiated
 
+  // A pause this soon after a click is that click's doing, however close to a lock it lands.
+  var CLICK_PAUSE_MS = 300;
+  // Pauses up to this long after leaving are replayed at once (device: ~518 and ~1521 ms).
+  // Later ones wait for a heal tick so an audio interruption can be reported first.
+  var INSTANT_REPLAY_MS = 1600;
+  var SETTLE_MS = 250;
+  var REPLAY_UNDO_MS = 1000;                // interruption this soon after a replay: pause again
+  var INTERRUPTION_LOOKBACK_MS = 2000;      // a non-user pause this recent counts as "was playing"
+  var OUTPUT_LOST_MS = 2000;                // pause events this soon after outputLost() are its own
+
   var lastPauseAt = 0;
+  var lastPauseByUser = false;
   var lastInteractionAt = 0;
+  var lastClickAt = 0;
+  var lastAutoPlayAt = 0;
+  var outputLostAt = 0;
+  var pausedLate = false;                   // paused after the transition window, not at track end
   var HEAL_INTERVAL_MS = 250;               // page-side self-heal/watchdog cadence during the cycle
   // Device log 19:57 (build 32): after the lock-screen pause the pause-net's play() resolved and
   // video.paused became false, but WebKit's media clock froze (t=11.48 at leave, 13.75 on return
@@ -165,6 +183,7 @@
 
   function tryPlay(video, source) {
     if (!video || !video.paused || video.ended) { return false; }
+    if (source !== 'remote-play' && source !== 'interruption') { lastAutoPlayAt = Date.now(); }
     try {
       var promise = video.play();
       if (promise && typeof promise.then === 'function') {
@@ -243,6 +262,7 @@
       // A real pause inside the transition window is the system pausing the media; undo it.
       // A pause after the window is the user's (lock screen / Dynamic Island) and must stick.
       if (elapsed > TRANSITION_WINDOW_MS) { stopHealTimer(); return; }
+      if (isSettling(now)) { return; }
       tryPlay(video, 'self-heal');
       return;
     }
@@ -279,9 +299,7 @@
     var ready = (typeof video.readyState === 'number') ? String(video.readyState) : '-';
     log('warn', 'stalled: video reports playing but currentTime frozen for ' + String(Math.round(frozenMs)) +
       ' ms (t=' + t + ' ready=' + ready + '); pause+play kick');
-    internalPauseAt = Date.now();
-    internalPauseVideo = video;
-    try { video.pause(); } catch (e) {}
+    pauseInternally(video);
     // Re-issue play on the next task so the pause event from our own pause() drains first
     // (the pause listener ignores it); play() alone on a paused=false element is a no-op.
     setTimeout(function () {
@@ -289,6 +307,18 @@
       if (currentVideo() !== video || !video.paused || video.ended) { return; }
       tryPlay(video, 'stall-kick');
     }, 0);
+  }
+
+  /** A late transition pause is left alone briefly in case it is an audio interruption. */
+  function isSettling(now) {
+    return now - hiddenAt > INSTANT_REPLAY_MS && !!lastPauseAt && now - lastPauseAt < SETTLE_MS;
+  }
+
+  /** pause() that the pause listener ignores. */
+  function pauseInternally(video) {
+    internalPauseAt = Date.now();
+    internalPauseVideo = video;
+    try { video.pause(); } catch (e) {}
   }
 
   function startHealTimer() {
@@ -310,9 +340,13 @@
   bg.leaveForeground = function () {
     var now = Date.now();
     hiddenAt = now;
-    userPausedInCycle = false;
-    lastRemotePauseAt = 0;
-    systemInterrupted = false;
+    // A call brings its own resign/active pair; a pause pressed during it must survive that.
+    if (!systemInterrupted) {
+      userPausedInCycle = false;
+      lastRemotePauseAt = 0;
+    }
+    pausedLate = false;
+    lastAutoPlayAt = 0;
     var startVideo = currentVideo();
     var startTime = Number(startVideo && startVideo.currentTime);
     stallLastTime = isFinite(startTime) ? startTime : 0;
@@ -353,7 +387,7 @@
     var wasPlayingInCycle = wasCycle && wasPlaying;
     var video = wasPlayingInCycle ? currentVideo() : null;
     var resumeOnReturn = !!(
-      !userPausedInCycle &&
+      !userPausedInCycle && !systemInterrupted && !lastPauseByUser &&
       video && video.paused && !video.ended &&
       lastPauseAt && now - lastPauseAt <= FOREGROUND_PAUSE_TOLERANCE_MS
     );
@@ -361,9 +395,12 @@
     inBackgroundCycle = false;
     hiddenAt = 0;
     wasPlaying = false;
-    userPausedInCycle = false;
-    lastRemotePauseAt = 0;
-    systemInterrupted = false;
+    if (isPlaying(currentVideo())) { systemInterrupted = false; }
+    if (!systemInterrupted) {
+      userPausedInCycle = false;
+      lastRemotePauseAt = 0;
+    }
+    pausedLate = false;
     stallLastTime = 0;
     stallLastProgressAt = 0;
     stallLastKickAt = 0;
@@ -390,6 +427,14 @@
     try { document.addEventListener(INTERACTION_EVENTS[n], noteInteraction, true); } catch (e) {}
   }
 
+  try {
+    document.addEventListener('click', function () { lastClickAt = Date.now(); }, true);
+  } catch (e) {}
+
+  function followsClick(now) {
+    return !!lastClickAt && now - lastClickAt >= 0 && now - lastClickAt <= CLICK_PAUSE_MS;
+  }
+
   function isUserInitiatedPause(pauseAt) {
     if (!lastInteractionAt || !pauseAt) { return false; }
     return lastInteractionAt >= pauseAt - USER_INTERACTION_LOOKBACK_MS && lastInteractionAt <= pauseAt + 100;
@@ -397,7 +442,7 @@
 
   /** True when a pause recorded before/at leaveForeground belongs to the app-leave transition. */
   function isTransitionPause(now) {
-    if (!lastPauseAt) { return false; }
+    if (!lastPauseAt || lastPauseByUser) { return false; }
     var delta = now - lastPauseAt;
     if (delta < 0 || delta > SLOW_TRANSITION_TOLERANCE_MS) { return false; }
     if (delta <= TRANSITION_PAUSE_TOLERANCE_MS) { return true; }
@@ -442,6 +487,9 @@
       }
 
       lastPauseAt = Date.now();
+      lastPauseByUser = userPausedInCycle || followsClick(lastPauseAt) ||
+        (!!outputLostAt && lastPauseAt - outputLostAt < OUTPUT_LOST_MS);
+      if (lastPauseByUser && inBackgroundCycle) { userPausedInCycle = true; }
       if (userPausedInCycle) {
         log('debug', 'pause after remote user pause -> respected ' + stateText());
         stopHealTimer();
@@ -455,16 +503,36 @@
         log('debug', 'pause during handoff -> ignored by background.js ' + stateText());
         return;
       }
-      if (!inBackgroundCycle || !wasPlaying) { return; }
+      if (!inBackgroundCycle || !wasPlaying || lastPauseByUser) { return; }
       var elapsed = lastPauseAt - hiddenAt;
       log('debug', 'pause during transition elapsed=' + String(elapsed) + ' ' + stateText());
       if (elapsed > TRANSITION_WINDOW_MS) {
         log('debug', 'pause after transition window -> treated as user pause');
+        // Track ends and loading gaps also pause; only a loaded, unfinished track is a real pause.
+        if (!target.ended && target.readyState >= 3) { pausedLate = true; }
         stopHealTimer();
         return;
       }
 
+      if (elapsed > INSTANT_REPLAY_MS) {
+        log('debug', 'late transition pause -> waiting for the next heal tick');
+        return;
+      }
       tryPlay(target, 'pause-net');
+    }, true);
+
+    document.addEventListener('playing', function (event) {
+      var target = event && event.target;
+      if (!target || target.tagName !== 'VIDEO' || target !== currentVideo()) { return; }
+      pausedLate = false;
+      // A tap on play in the page ends any earlier pause or interruption.
+      if (lastClickAt && Date.now() - lastClickAt <= USER_INTERACTION_LOOKBACK_MS) {
+        userPausedInCycle = false;
+        systemInterrupted = false;
+        lastPauseByUser = false;
+        outputLostAt = 0;
+      }
+      if (inBackgroundCycle && !userPausedInCycle && !systemInterrupted) { wasPlaying = true; }
     }, true);
   } catch (e) {
     log('warn', 'pause safety net failed: ' + e);
@@ -480,6 +548,7 @@
   bg.remotePause = function () {
     var video = currentVideo();
     userPausedInCycle = true;
+    lastPauseByUser = true;
     lastRemotePauseAt = Date.now();
     stopHealTimer();
     if (!video || video.ended) {
@@ -498,24 +567,72 @@
     return true;
   };
 
+  /** music.js's playerApi-first transport; false when it is absent or refused. */
+  function transport(method, arg) {
+    try {
+      var api = window.__onlymusic;
+      return !!(api && typeof api[method] === 'function' && api[method](arg));
+    } catch (e) { return false; }
+  }
+
+  /** Clears every "stay paused" mark: the user asked for audio. */
+  function noteUserWantsPlayback() {
+    userPausedInCycle = false;
+    systemInterrupted = false;
+    lastPauseByUser = false;
+    lastRemotePauseAt = 0;
+    outputLostAt = 0;
+    pausedLate = false;
+    if (inBackgroundCycle) { wasPlaying = true; }
+  }
+
   bg.remotePlay = function () {
     var video = currentVideo();
-    if (!video || video.ended) {
-      log('info', 'remote play -> no playable video ' + stateText());
-      return false;
-    }
-    userPausedInCycle = false;
-    lastRemotePauseAt = 0;
-    var ok = tryPlay(video, 'remote-play');
+    noteUserWantsPlayback();
+    var ok = transport('play');
+    // playerApi may be missing or slow to act; the element is the fallback.
+    if (video && video.paused && !video.ended) { ok = tryPlay(video, 'remote-play') || ok; }
     if (ok) {
-      var t = Number(video.currentTime);
+      var t = Number(video && video.currentTime);
       stallLastTime = isFinite(t) ? t : 0;
       stallLastProgressAt = Date.now();
       stallLastKickAt = 0;
-      if (inBackgroundCycle && wasPlaying) { startHealTimer(); }
+      if (inBackgroundCycle) { startHealTimer(); }
     }
     log('info', 'remote play -> ' + (ok ? 'play() called' : 'not started') + ' ' + stateText());
     return ok;
+  };
+
+  /** Lock-screen next/previous: the user wants the new track to play. */
+  bg.remoteSkip = function () {
+    noteUserWantsPlayback();
+    return true;
+  };
+
+  /** Headphones / Bluetooth / car went away: pause and stay paused (never move to the speaker). */
+  bg.outputLost = function () {
+    outputLostAt = Date.now();
+    userPausedInCycle = true;
+    lastPauseByUser = true;
+    lastPauseAt = outputLostAt;
+    stopHealTimer();
+    var video = currentVideo();
+    if (isPlaying(video)) {
+      try { video.pause(); } catch (e) {}
+    }
+    log('info', 'output lost -> paused ' + stateText());
+    return true;
+  };
+
+  bg.hasTrack = function () {
+    var video = currentVideo();
+    return !!video && (video.readyState > 0 || !!video.currentSrc || video.currentTime > 0);
+  };
+
+  /** True while background audio is meant to be running (drives the between-tracks guard). */
+  bg.shouldBePlaying = function () {
+    return inBackgroundCycle && wasPlaying && !userPausedInCycle && !systemInterrupted &&
+      !pausedLate && !handoffActive();
   };
 
   bg.remoteToggle = function () {
@@ -529,7 +646,7 @@
     var target = Number(time);
     if (!video || !isFinite(target) || target < 0) { return false; }
     try {
-      video.currentTime = target;
+      if (!transport('seek', target)) { video.currentTime = target; }
       stallLastTime = target;
       stallLastProgressAt = Date.now();
       stallLastKickAt = 0;
@@ -563,6 +680,7 @@
       else if (!video) { status = 'skip:no-video'; }
       else if (video.ended) { status = 'skip:ended'; }
       else if (!video.paused) { status = 'skip:not-paused'; }
+      else if (isSettling(Date.now())) { status = 'skip:settling'; }
       else { status = tryPlay(video, 'resume#' + n) ? 'play-called' : 'skip:play-refused'; }
 
       if (status === 'play-called' || n <= 3 || n % 4 === 0) {
@@ -583,22 +701,40 @@
     } catch (e) { return false; }
   };
 
-  /** Called by Swift when an AVAudioSession interruption begins/ends. */
+  /**
+   * Called by Swift when an AVAudioSession interruption begins/ends. On begin it returns whether
+   * playback should come back afterwards: playing now, or paused moments ago by something other
+   * than the user (WebKit often pauses before the notification reaches the page).
+   */
   bg.setInterruptionActive = function (active) {
+    var wasActive = systemInterrupted;
     systemInterrupted = !!active;
     log('debug', 'audio interruption ' + (systemInterrupted ? 'active' : 'ended') + ' -> resume paths ' +
       (systemInterrupted ? 'paused' : 're-enabled') + ' ' + stateText());
-    return true;
+    if (!active) { return true; }
+    try {
+      if (handoffActive()) { return handoffIsPlaying(); }
+      var now = Date.now();
+      var video = currentVideo();
+      if (!video || video.ended || (userPausedInCycle && !wasActive)) { return false; }
+      var snapshot = isPlaying(video) ||
+        (!!lastPauseAt && !lastPauseByUser && now - lastPauseAt < INTERRUPTION_LOOKBACK_MS);
+      if (isPlaying(video) && lastAutoPlayAt && now - lastAutoPlayAt < REPLAY_UNDO_MS) {
+        log('info', 'interruption right after an automatic replay -> pausing again');
+        pauseInternally(video);
+      }
+      return snapshot;
+    } catch (e) { return false; }
   };
 
   /**
    * Called from Swift after an audio-session interruption ends with `.shouldResume`,
-   * and only if `isPlaying()` was true when the interruption began.
+   * and only if setInterruptionActive(true) reported playback.
    */
   bg.resumeAfterInterruption = function () {
     try {
       systemInterrupted = false;
-      if (handoffActive()) { return false; }
+      if (userPausedInCycle || handoffActive()) { return false; }
       var video = currentVideo();
       if (!video || isPlaying(video) || video.ended) { return false; }
       return tryPlay(video, 'interruption');

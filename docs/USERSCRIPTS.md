@@ -13,7 +13,7 @@ page load.
 
 ---
 
-## 1. `adblock.js` v0.3.0
+## 1. `adblock.js` v0.4.0
 
 - **Injection:** document start, all frames.
 - **Host gate:** `youtube.com` / `youtube-nocookie.com` / `youtu.be` (includes `music.youtube.com`).
@@ -44,8 +44,10 @@ page load.
      `ytm-mealbar-promo-renderer`, `ytm-promo-shelf-renderer`, `ytmusic-mealbar-promo-renderer`,
      `ytmusic-promo-shelf-renderer`, `ytmusic-popup-container tp-yt-paper-dialog`; removes the
      dialog when its text matches `PROMPT_TEXT_RE`.
-   - `CONFIRM_DIALOG_SELECTOR = 'yt-confirm-dialog-renderer, ytd-confirm-dialog-renderer'`; clicks
-     the affirmative button for labels matching `yes|continue|continue watching|keep watching|play|ok`.
+   - `CONFIRM_DIALOG_SELECTOR = 'yt-confirm-dialog-renderer, ytd-confirm-dialog-renderer'`; only for
+     dialogs with idle wording, clicks a button whose text or `aria-label` matches
+     `yes|continue|continue watching|keep watching`. No fallback click, no removal. Skipped on
+     `music.youtube.com`, where `music.js` owns idle prompts.
 3. **Stats** — `{ type:'stats', script:'adblock', pruned, blocked, dismissed, ssai }` posted at
    most once per 1.2 s (leading + trailing throttle). `pruned` = responses changed, `blocked` = keys
    removed in total.
@@ -69,11 +71,11 @@ page load.
 
 ---
 
-## 2. `background.js` v0.5.3
+## 2. `background.js` v0.6.0
 
 - **Injection:** document start, all frames; only acts in the top YouTube frame.
 - **Global:** `window.__onlymusicBg`. Forked from Onlyu with the namespace/bridge renamed; the
-  behaviour and constants are unchanged.
+  transition constants are unchanged from Onlyu; v0.6.0 adds the rules under "Real pauses".
 
 ### 2.1 Behaviour
 
@@ -87,7 +89,12 @@ page load.
   a transition pause, unless an audio interruption is active.
 - **Audio interruption gating (`setInterruptionActive`):** while a real `AVAudioSession`
   interruption (call, Siri, other audio) is active, pause-net, self-heal, stall kicks and native
-  `resume()` stand down; `resumeAfterInterruption()` clears the flag and resumes after `.ended`.
+  `resume()` stand down. The flag survives resign/return; it is cleared by `.ended`,
+  `remotePlay()`, returning with audio playing, or a tap on play.
+- **Real pauses:** a pause within 300 ms after a click is the user's. After `outputLost()` nothing
+  resumes. Pauses up to 1.6 s after leaving are replayed at once; later ones (still within 3 s)
+  wait 250 ms so an interruption can be reported first; an interruption within 1 s of an
+  automatic replay pauses again.
 - **Self-heal + stall watchdog:** while a background cycle is active, every 250 ms: if the video
   claims paused (not user-paused) → `play()`; if `paused === false` but `currentTime` has not
   advanced for 900 ms → `pause()+play()` kick for up to 8 s, then pause so Now Playing matches.
@@ -106,10 +113,13 @@ page load.
 | `enterForeground()` | Ends the background cycle; a pause landing just before this (system/Now Playing tap as the app activates) is undone if playback was running in background; user pauses are respected. |
 | `resume()` | Native resume attempt while backgrounded/transitioning. Returns true if it issued/made a play. Skips when user-paused, handoff active, or window expired. |
 | `isPlaying()` | Whether the player was/was not playing for interruption bookkeeping. |
-| `resumeAfterInterruption()` | Called on `AVAudioSession` interruption `.ended` with `.shouldResume`. |
-| `setInterruptionActive(active)` | Native informs the page an `AVAudioSession` interruption began/ended; while true, pause-net/self-heal/stall kicks/`resume()` defer. |
+| `resumeAfterInterruption()` | Called on `AVAudioSession` interruption `.ended` with `.shouldResume`. Does nothing if the user paused meanwhile. |
+| `setInterruptionActive(active)` | Interruption began/ended. On begin, returns whether to resume later (playing, or paused under 2 s ago by something other than the user). |
+| `outputLost()` | Headphones / Bluetooth / car removed: pause and stay paused. |
+| `remoteSkip()` | Lock-screen next/previous: clears earlier pause marks. |
+| `hasTrack()` / `shouldBePlaying()` | Used to install lock-screen controls and by the between-tracks guard. |
 | `remotePause()` / `remotePlay()` / `remoteToggle()` | Explicit user intent from lock-screen/Control Center; `remotePause` marks user-paused so the pause net, self-heal and stall watchdog leave it alone. |
-| `remoteSeek(t)` | Seek from the lock screen (`player.seekTo` / `currentTime`). |
+| `remoteSeek(t)` | Seek from the lock screen (`__onlymusic.seek`, else `currentTime`). |
 
 ### 2.3 Failure modes
 
@@ -119,7 +129,7 @@ page load.
 
 ---
 
-## 3. `music.js` v0.1.0
+## 3. `music.js` v0.2.0
 
 - **Injection:** document start, top frame only. Only acts on `music.youtube.com`; elsewhere it
   only announces itself.
@@ -154,20 +164,21 @@ page load.
 - Sweeps `ytmusic-you-there-renderer`, `ytmusic-confirm-dialog-renderer`,
   `yt-confirm-dialog-renderer`, `ytd-confirm-dialog-renderer` (MutationObserver throttled 250 ms,
   SPA events, plus a 1.5 s interval).
-- In each dialog, finds buttons (`button, tp-yt-paper-button, yt-button-shape button, [role="button"]`)
-  whose combined text + `aria-label` matches
-  `^\s*(yes|i'?m still (here|listening)|i am still (here|listening)|still (here|listening)|continue|continue listening|keep listening|play|ok)\s*$`
-  or whose `aria-label` contains `yes`; clicks one and logs `auto-continued "<label>" prompt` over
-  the bridge. Each dialog is clicked at most once per 1.5 s. A dialog without a matching button is
-  left alone (no arbitrary click).
+- Only idle prompts are answered: `ytmusic-you-there-renderer`, or a dialog whose text matches
+  `still (watching|listening|there|here)|are you (still )?there|(video|music) paused`.
+- Clicks a button whose text **or** `aria-label` (tested separately) matches
+  `yes|i'm still here|still listening|continue|continue listening|keep listening` (`ok`/`play`
+  only inside `ytmusic-you-there-renderer`), and logs `auto-continued "<label>" prompt`. Each
+  dialog is clicked at most once per 1.5 s. Anything else is left alone.
 - `window._lact = Date.now()` immediately and every 60 s to keep the session activity timestamp
   fresh (same technique NouTube uses).
 
 ### 3.3 Diagnostics state reporter
 
 - Every 1 s (plus one forced report at 2 s after load), `reportState` computes
-  `videoId|playing|title`; on change it posts
-  `{ type:'player', event:'videoChanged'|'playing'|'paused', videoId, title, artist, currentTime,
+  `videoId|playing|title`; on change (and as
+  `progress` every 5 s while playing, for page recovery) it posts
+  `{ type:'player', event:'videoChanged'|'playing'|'paused'|'progress', playing, videoId, title, artist, currentTime,
   duration, rate }`. `videoChanged` also posts a debug `music: track: "<title>" / <artist> api=0|1`.
 - Native `DiagnosticsStore` only logs `player` events at os_log debug level (not the ring buffer),
   so the reporter is cheap.

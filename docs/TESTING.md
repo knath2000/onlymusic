@@ -7,7 +7,7 @@ screen (Debug configuration, inspectable from Safari).
 Before each device pass:
 
 ```bash
-scripts/test-scripts.sh    # syntax + 4 harnesses (adblock, background, music, ui-cleanup)
+scripts/test-scripts.sh    # syntax + 5 harnesses (adblock, background, background-races, music, ui-cleanup)
 scripts/build.sh           # unsigned compile check
 ```
 
@@ -52,6 +52,27 @@ Record pass/fail and the diagnostics snapshot (`Copy diagnostics`) for any failu
   playback is seamless with no audible pause. Other §2 rows (remote pause/seek/next, auto-advance,
   call interruption, long locked run) remain to be individually recorded in a full pass.
 
+### 2026-12-24 — pass 3 (playback races and reliability; background v0.6.0)
+
+- **Change:** race fixes for pause/lock, lost headphones, calls and app switching; lock-screen
+  controls while paused; between-tracks guard; page recovery; offline view; external links.
+- **Verification:** `scripts/test-scripts.sh` (5 harnesses) and `scripts/build.sh` pass.
+- **Device checks:** user tested on the iPhone and reported that all of them work
+  (diagnostics snapshot not captured):
+
+| # | Step | Result |
+| --- | --- | --- |
+| R1 | Lock while playing: no gap (**check first**) | Pass |
+| R2 | Tap pause and lock at once: stays paused. Scroll and lock at once: keeps playing | Pass |
+| R3 | Lock, then remove AirPods within 3 s: stays paused, nothing from the speaker | Pass |
+| R4 | Call and Siri, both while playing and after pausing mid-call | Pass |
+| R5 | Switch to TikTok within 3 s: Onlymusic yields | Pass |
+| R6 | Open and close Control Center quickly 10 times: controls still work | Pass |
+| R7 | Lock while paused, then press play. Press next once: exactly one track advances | Pass |
+| R8 | 30+ minutes locked with 5+ track changes, including weak signal | Pass |
+| R9 | Launch in airplane mode, then reconnect: loads by itself | Pass |
+| R10 | Delete-playlist dialog on a throwaway playlist: nothing is clicked for you | Pass |
+
 ---
 
 ## 1. Install, page load, sign-in (Phase 1 — installed and in use; record rows)
@@ -59,7 +80,7 @@ Record pass/fail and the diagnostics snapshot (`Copy diagnostics`) for any failu
 | # | Step | Expected |
 | --- | --- | --- |
 | 1.1 | Open Onlymusic from home screen | Loads `music.youtube.com` dark, header below the status bar, no white flash. |
-| 1.2 | Three-finger double tap | Diagnostics sheet opens. Scripts `adblock` v0.3.0, `background` v0.5.3, `music` v0.1.0, `ui-cleanup` v0.1.0 all green; content rules `active (8 rules)`. |
+| 1.2 | Three-finger double tap | Diagnostics sheet opens. Scripts `adblock` v0.4.0, `background` v0.6.0, `music` v0.2.0, `ui-cleanup` v0.1.0 all green; content rules `active (8 rules)`. |
 | 1.3 | Scroll home | No “Open in app” / “Get the app” banner; no YTM promo mealbar/background promo. Normal album/playlist cards remain. |
 | 1.4 | Tap Sign in, complete Google login | Google account sheet/flow completes inside the app; returns to YouTube Music signed in. |
 | 1.5 | Open Library / a playlist / search | Pages render and navigate inside the same web view; back gesture works. |
@@ -132,7 +153,8 @@ controls still working.
 
 ```bash
 node scripts/tests/adblock.test.mjs Onlymusic/Scripts/adblock.js
-node scripts/tests/background.test.mjs Onlymusic/Scripts/background.js   # ~10 s
+node scripts/tests/background.test.mjs Onlymusic/Scripts/background.js   # ~25 s
+node scripts/tests/background-races.test.mjs Onlymusic/Scripts/background.js  # fake clock
 node scripts/tests/music.test.mjs Onlymusic/Scripts/music.js               # ~3 s
 node scripts/tests/ui-cleanup.test.mjs Onlymusic/Scripts/ui-cleanup.js
 ```

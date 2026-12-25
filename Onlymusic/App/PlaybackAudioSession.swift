@@ -50,6 +50,11 @@ enum PlaybackAudioSession {
         return categoryOK && activeOK
     }
 
+    /// Re-applies the category without activating the session.
+    static func reapplyCategory() {
+        if !categoryIsExclusive { applyCategory() }
+    }
+
     /// Kept as an alias for the native handoff design docs; activates the same single session.
     @discardableResult
     static func activateExclusive() -> Bool {

@@ -13,7 +13,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.1.0';
+  var VERSION = '0.2.0';
   var SCRIPT = 'music';
 
   function post(payload) {
@@ -227,13 +227,17 @@
   // "Are you there?" / still-listening prompts
   // ===========================================================================
 
-  var AFFIRMATIVE_RE = /^\s*(yes|i'?m still (here|listening)|i am still (here|listening)|still (here|listening)|continue|continue listening|keep listening|play|ok)\s*$/i;
+  var AFFIRMATIVE_RE = /^\s*(yes|i'?m still (here|listening)|i am still (here|listening)|still (here|listening)|continue|continue listening|keep listening)\s*$/i;
+  // `ok` / `play` are too generic anywhere but the dedicated "Are you there?" element.
+  var YOU_THERE_RE = /^\s*(ok|play)\s*$/i;
+  var IDLE_PROMPT_RE = /still (watching|listening|there|here)|are you (still )?there|(video|music) paused/i;
 
   /**
    * YouTube Music pauses long sessions with an "Are you there?" dialog
    * (`ytmusic-you-there-renderer`). Its affirmative button keeps the session alive. Generic
    * `yt-confirm-dialog-renderer` prompts ("Still listening?") are handled the same way.
-   * Only buttons whose whole label matches are clicked, never arbitrary dialogs.
+   * Only idle prompts are answered (the dedicated element, or idle wording), and only by a
+   * button whose whole text or aria-label matches. Other confirm dialogs are never touched.
    */
   function sweepStillThere() {
     var dialogs;
@@ -246,10 +250,15 @@
         if (!dialog || !dialog.isConnected) { continue; }
         var now = Date.now();
         if (dialog.__onlymusicHandledAt && now - dialog.__onlymusicHandledAt < 1500) { continue; }
+        var youThere = String(dialog.tagName || '').toLowerCase() === 'ytmusic-you-there-renderer';
+        if (!youThere && !IDLE_PROMPT_RE.test(dialog.textContent || '')) { continue; }
         var buttons = dialog.querySelectorAll('button, tp-yt-paper-button, yt-button-shape button, [role="button"]');
         for (var b = 0; b < buttons.length; b++) {
-          var label = ((buttons[b].textContent || '') + ' ' + (buttons[b].getAttribute('aria-label') || '')).trim();
-          if (AFFIRMATIVE_RE.test(label) || /\byes\b/i.test(buttons[b].getAttribute('aria-label') || '')) {
+          var text = (buttons[b].textContent || '').trim();
+          var aria = (buttons[b].getAttribute('aria-label') || '').trim();
+          var label = text || aria;
+          if (AFFIRMATIVE_RE.test(text) || AFFIRMATIVE_RE.test(aria) ||
+              (youThere && (YOU_THERE_RE.test(text) || YOU_THERE_RE.test(aria)))) {
             dialog.__onlymusicHandledAt = now;
             try { buttons[b].click(); } catch (e) {}
             log('info', 'auto-continued "' + label.slice(0, 40) + '" prompt');
@@ -275,11 +284,17 @@
   // ===========================================================================
 
   var lastReported = '';
+  var ticksSincePost = 0;
   function reportState(force) {
     var s = state();
     var event = '';
     var key = s.videoId + '|' + (s.playing ? '1' : '0') + '|' + s.title;
-    if (!force && key === lastReported) { return; }
+    // While playing, report the position every 5 s so native can restore it after a page crash.
+    ticksSincePost += 1;
+    if (!force && key === lastReported) {
+      if (s.playing && ticksSincePost >= 5) { postPlayer('progress', s); }
+      return;
+    }
     var hadPrevious = !!lastReported;
     if (hadPrevious) {
       var prev = lastReported.split('|');
@@ -289,8 +304,17 @@
     lastReported = key;
     if (event === '' && !hadPrevious && s.videoId) { event = 'videoChanged'; }
     if (!event) { return; }
+    postPlayer(event, s);
+    if (event === 'videoChanged') {
+      log('debug', 'track: "' + s.title.slice(0, 60) + '" / ' + s.artist.slice(0, 40) + ' api=' + (s.hasPlayerApi ? 1 : 0));
+    }
+  }
+
+  function postPlayer(event, s) {
+    ticksSincePost = 0;
     post({
       type: 'player',
+      playing: s.playing,
       event: event,
       videoId: s.videoId,
       title: s.title,
@@ -299,9 +323,6 @@
       duration: s.duration,
       rate: s.rate
     });
-    if (event === 'videoChanged') {
-      log('debug', 'track: "' + s.title.slice(0, 60) + '" / ' + s.artist.slice(0, 40) + ' api=' + (s.hasPlayerApi ? 1 : 0));
-    }
   }
 
   setInterval(function () { reportState(false); }, 1000);

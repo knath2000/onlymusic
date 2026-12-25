@@ -1,3 +1,5 @@
+import Network
+import SafariServices
 import UIKit
 import WebKit
 
@@ -44,6 +46,12 @@ final class BrowserController: NSObject {
     private var backgroundKeeper: BackgroundPlaybackKeeper!
     private var ruleList: WKContentRuleList?
 
+    private var recovery: PageRecovery!
+    private let offlineView = OfflineView()
+    private let pathMonitor = NWPathMonitor()
+    private var failedURL: URL?
+    private var hasLoadedPage = false
+
     init(diagnostics: DiagnosticsStore) {
         self.diagnostics = diagnostics
         let configuration = WebViewConfigurationBuilder.makeConfiguration(scriptLoader: scriptLoader)
@@ -57,6 +65,10 @@ final class BrowserController: NSObject {
             diagnostics: diagnostics
         )
 
+        recovery = PageRecovery(webView: webView, diagnostics: diagnostics) { [weak self] in
+            self?.backgroundKeeper.pageDidRestore()
+        }
+
         configuration.userContentController.add(
             WeakScriptMessageHandler(self),
             name: WebViewConfigurationBuilder.bridgeName
@@ -68,6 +80,7 @@ final class BrowserController: NSObject {
         webView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         rootView.addSubview(webView)
 
+        installOfflineView()
         installHiddenDiagnosticsGesture()
         loadStartPage()
     }
@@ -104,7 +117,57 @@ final class BrowserController: NSObject {
     }
 
     func reload() {
-        webView.reload()
+        if !offlineView.isHidden {
+            retryFailedLoad()
+        } else if webView.url == nil {
+            webView.load(URLRequest(url: Self.startURL))
+        } else {
+            webView.reload()
+        }
+    }
+
+    // MARK: Offline
+
+    private func installOfflineView() {
+        offlineView.frame = rootView.bounds
+        offlineView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        offlineView.isHidden = true
+        offlineView.onRetry = { [weak self] in self?.retryFailedLoad() }
+        rootView.addSubview(offlineView)
+
+        pathMonitor.pathUpdateHandler = { [weak self] path in
+            guard path.status == .satisfied else { return }
+            Task { @MainActor in
+                guard let self, !self.offlineView.isHidden else { return }
+                self.retryFailedLoad()
+            }
+        }
+        pathMonitor.start(queue: DispatchQueue(label: "Onlymusic.path"))
+    }
+
+    private func retryFailedLoad() {
+        webView.load(URLRequest(url: failedURL ?? Self.startURL))
+    }
+
+    // MARK: External links
+
+    /// YouTube and Google sign-in / consent hosts stay in the web view.
+    private func isInternalHost(_ url: URL) -> Bool {
+        guard let host = url.host?.lowercased() else { return true }
+        if ["youtube.com", "youtu.be", "youtube-nocookie.com"].contains(where: { host == $0 || host.hasSuffix("." + $0) }) {
+            return true
+        }
+        // accounts.google.com plus the country domains sign-in bounces through.
+        return host.range(of: #"^(accounts|consent|myaccount|gds)\.google\.[a-z]{2,3}(\.[a-z]{2})?$"#,
+                          options: .regularExpression) != nil
+    }
+
+    private func openExternally(_ url: URL) {
+        guard ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+              var presenter = rootView.window?.rootViewController else { return }
+        while let presented = presenter.presentedViewController { presenter = presented }
+        diagnostics.appendLog(script: "web", level: "info", message: "opened external link (\(url.host ?? "-"))")
+        presenter.present(SFSafariViewController(url: url), animated: true)
     }
 
     private func isBlockedExternalHost(_ url: URL) -> Bool {
@@ -156,11 +219,36 @@ extension BrowserController: WKNavigationDelegate {
             decisionHandler(.cancel)
             return
         }
+        // Only tapped links are redirected: sign-in redirects and form posts stay untouched.
+        if navigationAction.navigationType == .linkActivated,
+           navigationAction.targetFrame?.isMainFrame == true,
+           ["http", "https"].contains(scheme) {
+            if !isInternalHost(url) {
+                decisionHandler(.cancel)
+                openExternally(url)
+                return
+            }
+            if url.host != webView.url?.host {
+                // Loading it ourselves stops iOS handing the tap to the native app.
+                decisionHandler(.cancel)
+                webView.load(navigationAction.request)
+                return
+            }
+        }
         decisionHandler(.allow)
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        diagnostics.appendLog(script: "web", level: "warn", message: "web content process terminated; reloading")
+        recovery.recover(fallback: Self.startURL)
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         diagnostics.notePageFinished(url: webView.url?.absoluteString)
+        hasLoadedPage = true
+        offlineView.isHidden = true
+        failedURL = nil
+        recovery.pageDidFinish()
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
@@ -175,6 +263,11 @@ extension BrowserController: WKNavigationDelegate {
         if nsError.domain == "WebKitErrorDomain" && nsError.code == 102 { return }
         Log.web.error("provisional navigation failed: \(error.localizedDescription, privacy: .public)")
         diagnostics.appendLog(script: "web", level: "error", message: "load failed: \(error.localizedDescription)")
+        // With a page already on screen, keep it. Otherwise say why the screen is empty.
+        if !hasLoadedPage || webView.url == nil {
+            failedURL = (nsError.userInfo[NSURLErrorFailingURLErrorKey] as? URL) ?? Self.startURL
+            offlineView.isHidden = false
+        }
     }
 }
 
@@ -195,6 +288,10 @@ extension BrowserController: WKUIDelegate {
         // Ignore the initial about:blank window some popups open before navigating: loading it in
         // the main web view would replace the current page with a blank one.
         if scheme == "about" { return nil }
+        if !isInternalHost(url) {
+            openExternally(url)
+            return nil
+        }
         // Google sign-in and other popups open in the same web view (single-view shell).
         Log.web.info("popup loaded in same web view: \(url.host ?? "-", privacy: .public)")
         diagnostics.appendLog(script: "web", level: "info", message: "popup loaded in same web view (\(url.host ?? "-"))")
@@ -212,6 +309,10 @@ extension BrowserController: WKScriptMessageHandler {
         guard let bridgeMessage = BridgeMessage(body: message.body) else {
             Log.bridge.error("undecodable bridge payload: \(String(describing: message.body), privacy: .public)")
             return
+        }
+        if case let .player(event) = bridgeMessage, message.frameInfo.isMainFrame {
+            recovery.note(event)
+            if event.event == "progress" { return }
         }
         diagnostics.record(bridgeMessage)
     }

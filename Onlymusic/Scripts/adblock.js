@@ -15,7 +15,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.3.0';
+  var VERSION = '0.4.0';
 
   function post(payload) {
     try {
@@ -102,7 +102,11 @@
 
   // "Video paused. Still watching?" confirm dialog.
   var CONFIRM_DIALOG_SELECTOR = 'yt-confirm-dialog-renderer, ytd-confirm-dialog-renderer';
-  var AFFIRMATIVE_LABEL_RE = /^\s*(yes|continue|continue watching|keep watching|play|ok)\s*$/i;
+  var AFFIRMATIVE_LABEL_RE = /^\s*(yes|continue|continue watching|keep watching)\s*$/i;
+  // Only the idle check is auto-answered; any other confirm dialog is the user's to decide.
+  var IDLE_PROMPT_RE = /still (watching|listening|there|here)|are you (still )?there|video paused/i;
+  var IS_MUSIC_HOST = false;
+  try { IS_MUSIC_HOST = /(^|\.)music\.youtube\.com$/.test(location.hostname); } catch (e) {}
 
   var MAX_PRUNE_NODES = 200000;
 
@@ -429,30 +433,23 @@
 
   /** "Video paused. Still watching?" — click the affirmative button so YouTube's state stays consistent. */
   function sweepConfirmDialogs() {
+    if (IS_MUSIC_HOST) { return; } // music.js owns idle prompts there
     var dialogs = document.querySelectorAll(CONFIRM_DIALOG_SELECTOR);
     if (!dialogs.length) { return; }
     var handled = 0;
     for (var i = 0; i < dialogs.length; i++) {
       var dialog = dialogs[i];
       if (!dialog || dialog.__onlymusicHandled) { continue; }
+      if (!IDLE_PROMPT_RE.test(dialog.textContent || '')) { continue; }
       dialog.__onlymusicHandled = true;
 
       var buttons = dialog.querySelectorAll('button, tp-yt-paper-button, yt-button-shape button, [role="button"]');
-      var clicked = false;
       for (var b = 0; b < buttons.length; b++) {
-        var label = (buttons[b].textContent || '').trim();
-        if (AFFIRMATIVE_LABEL_RE.test(label)) {
-          try { buttons[b].click(); clicked = true; break; } catch (e) {}
+        var text = (buttons[b].textContent || '').trim();
+        var aria = buttons[b].getAttribute ? (buttons[b].getAttribute('aria-label') || '') : '';
+        if (AFFIRMATIVE_LABEL_RE.test(text) || AFFIRMATIVE_LABEL_RE.test(aria)) {
+          try { buttons[b].click(); handled += 1; break; } catch (e) {}
         }
-      }
-      if (!clicked && buttons.length > 0) {
-        try { buttons[buttons.length - 1].click(); clicked = true; } catch (e) {}
-      }
-      if (clicked) {
-        handled += 1;
-      } else if (removeNode(dialogContainerFor(dialog))) {
-        handled += 1;
-        resumeIfRecentlyPlaying(15000);
       }
     }
     if (handled > 0) {

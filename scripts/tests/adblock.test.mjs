@@ -122,7 +122,40 @@ assert.ok(stats.length >= 1, 'stats posted');
 const last = stats[stats.length - 1];
 assert.ok(last.pruned >= 4 && last.blocked >= 11 && last.ssai === true, JSON.stringify(last));
 
-// 9. idempotent: running again is a no-op
+// 9. confirm dialogs: only the idle check is answered, never by falling back to some button
+const button = (text) => ({ textContent: text, clicks: 0, getAttribute() { return null; }, click() { this.clicks += 1; } });
+let removed = 0;
+const confirmDialog = (text, buttons) => ({
+  textContent: text,
+  querySelectorAll() { return buttons; },
+  closest() { return null; },
+  remove() { removed += 1; },
+});
+const destructive = [button('Cancel'), button('Delete')];
+const idleWithoutYes = [button('No'), button('Stop')];
+const idle = [button('No'), button('Yes')];
+const dialogs = [
+  confirmDialog('Delete playlist?', destructive),
+  confirmDialog('Video paused. Continue watching?', idleWithoutYes),
+  confirmDialog('Video paused. Continue watching?', idle),
+];
+globalThis.document.querySelectorAll = (sel) => (sel.includes('confirm-dialog') ? dialogs : []);
+function sweepOn(hostname) {
+  const listeners = {};
+  globalThis.document.addEventListener = (type, fn) => { listeners[type] = fn; };
+  globalThis.location = { hostname };
+  delete window.__onlymusicAds;
+  vm.runInThisContext(code, { filename: 'adblock.js' });
+  return new Promise((r) => setTimeout(r, 500));
+}
+await sweepOn('music.youtube.com');
+assert.equal(idle[1].clicks, 0, 'idle prompts on YouTube Music belong to music.js');
+await sweepOn('m.youtube.com');
+assert.equal(idle[1].clicks, 1, 'idle prompt continued');
+assert.ok([...destructive, ...idleWithoutYes, idle[0]].every((b) => b.clicks === 0), 'no fallback clicks');
+assert.equal(removed, 0, 'no dialog removed');
+
+// 10. idempotent: running again is a no-op
 const installedCount = messages.filter((m) => m.type === 'scriptInstalled').length;
 vm.runInThisContext(code, { filename: 'adblock.js' });
 assert.equal(messages.filter((m) => m.type === 'scriptInstalled').length, installedCount);

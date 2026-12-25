@@ -48,6 +48,7 @@ enum BridgeMessage: Equatable {
 struct PlayerEvent: Equatable {
     var event: String
     var videoId: String?
+    var playing: Bool
     var title: String?
     var artist: String?
     var currentTime: Double?
@@ -57,6 +58,7 @@ struct PlayerEvent: Equatable {
     init(dictionary: [String: Any]) {
         event = dictionary["event"] as? String ?? "unknown"
         videoId = dictionary["videoId"] as? String
+        playing = (dictionary["playing"] as? NSNumber)?.boolValue ?? false
         title = dictionary["title"] as? String
         artist = dictionary["artist"] as? String
         currentTime = (dictionary["currentTime"] as? NSNumber)?.doubleValue

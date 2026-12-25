@@ -18,8 +18,31 @@ const noButton = {
   getAttribute() { return 'No'; },
   click() { calls.noClicks += 1; },
 };
+// Confirm dialogs that must be left alone, plus one with both text and aria-label set.
+const button = (text, aria) => ({
+  textContent: text,
+  clicks: 0,
+  getAttribute() { return aria; },
+  click() { this.clicks += 1; },
+});
+const confirmDialog = (text, buttons) => ({
+  isConnected: true,
+  tagName: 'YT-CONFIRM-DIALOG-RENDERER',
+  textContent: text,
+  querySelectorAll() { return buttons; },
+});
+const deleteButtons = [button('Cancel', 'Cancel'), button('Delete', 'Delete')];
+const okButtons = [button('OK', 'OK'), button('Yes', 'Yes')];
+const listenButton = button('Continue listening', 'Continue listening');
+const extraDialogs = [
+  confirmDialog('Delete playlist?', deleteButtons),
+  confirmDialog('Remove all downloads?', okButtons),
+  confirmDialog('Still listening?', [listenButton]),
+];
+
 const dialog = {
   isConnected: true,
+  tagName: 'YTMUSIC-YOU-THERE-RENDERER',
   querySelectorAll() { return [noButton, yesButton]; },
 };
 
@@ -56,7 +79,7 @@ const document = {
     return null;
   },
   querySelectorAll(sel) {
-    if (sel.includes('ytmusic-you-there-renderer')) return [dialog];
+    if (sel.includes('ytmusic-you-there-renderer')) return [dialog, ...extraDialogs];
     return [];
   },
 };
@@ -70,7 +93,7 @@ globalThis.window.webkit = { messageHandlers: { onlymusic: { postMessage: (m) =>
 const code = fs.readFileSync(process.argv[2], 'utf8');
 vm.runInThisContext(code, { filename: 'music.js' });
 
-assert.ok(messages.some((m) => m.type === 'scriptInstalled' && m.script === 'music' && m.version === '0.1.0'), 'scriptInstalled posted');
+assert.ok(messages.some((m) => m.type === 'scriptInstalled' && m.script === 'music' && m.version === '0.2.0'), 'scriptInstalled posted');
 const api = window.__onlymusic;
 assert.ok(api, 'api global set');
 assert.equal(api.hasPlayerApi(), true, 'playerApi found');
@@ -96,6 +119,8 @@ assert.equal(calls.previousVideo, 1);
 await new Promise((resolve) => setTimeout(resolve, 2300));
 assert.equal(calls.yesClicks >= 1, true, 'affirmative button clicked');
 assert.equal(calls.noClicks, 0, 'negative button untouched');
+assert.ok([...deleteButtons, ...okButtons].every((b) => b.clicks === 0), 'other confirm dialogs untouched');
+assert.ok(listenButton.clicks >= 1, 'label matched when text and aria-label are both set');
 assert.ok(messages.some((m) => m.type === 'log' && m.script === 'music' && /auto-continued/.test(m.message)), 'auto-continue logged');
 
 // The heartbeat keeps YouTube Music's idle timer fresh.
