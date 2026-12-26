@@ -39,7 +39,7 @@ Onlymusic is a **web-native wrapper** for YouTube Music: `music.youtube.com`'s m
 | Streaming (SABR, UMP, PoToken, signatures) | YouTube Music web player (`WEB_REMIX`) | The page has the tokens and player JS. A third-party extractor cannot keep up; native AVPlayer is deferred to a later phase with web fallback. |
 | No player ads | `adblock.js` (player/feed response pruning) + `adblock-rules.json` + fallback dismissals | The player only schedules ads when its response contains ad fields. Pruning before the player reads the response removes the ad break at the source; host rules and DOM cleanup are supporting layers. |
 | Background audio | `PlaybackAudioSession` + `BackgroundPlaybackKeeper` + `background.js` | WebKit needs the `.playback` session and `audio` background mode; the page must believe it is visible; native undoes the system transition pauses while the app is leaving. |
-| Lock-screen controls, artwork, progress | `WebFallbackRemoteControl` + `music.js` | Only an exclusive (non-mixable) session can own Now Playing. A 500 ms refresh republishes metadata/artwork/progress; remote commands are forwarded to the page. |
+| Lock-screen controls, artwork, progress | `WebFallbackRemoteControl` + `music.js` | Only an exclusive (non-mixable) session can own Now Playing. Metadata, artwork and progress are republished when they change; remote commands are forwarded to the page. |
 | “Are you there?” / still-listening prompts, idle timer | `music.js` | YTM pauses long sessions with `ytmusic-you-there-renderer`; clicking its affirmative button and refreshing `window._lact` keeps long background sessions alive. |
 | YTM promo banners / “Open in app” | `ui-cleanup.js` | Hide promo renderers and app hand-off links; force dark. |
 | Native AVPlayer / gapless | **not in v0.1** | Planned as a separate playback owner; integration points are listed in §8 and [NATIVE_AUDIO.md](NATIVE_AUDIO.md). |
@@ -70,9 +70,9 @@ Scripts are plain `.js` files in `Onlymusic/Scripts/`, copied into the bundle as
 
 | Order | File | Injection time | Frames | Purpose |
 | --- | --- | --- | --- | --- |
-| 1 | `adblock.js` v0.3.0 | document start | all | Hook `fetch`/XHR/`JSON.parse`/`ytInitialPlayerResponse`/`ytInitialData`; prune ad keys from player/feed/next responses; dismiss enforcement and still-watching prompts; report prune counters. Host-gated to `youtube.com` (includes `music.youtube.com`). |
-| 2 | `background.js` v0.5.3 | document start | all | Visibility spoof, swallowed lifecycle events, 3 s transition window, pause net, stall watchdog, audio-interruption gating; exposes `window.__onlymusicBg` (top YouTube frame only). Forked from Onlyu with namespace rename only. |
-| 3 | `music.js` v0.1.0 | document start | top frame only | YTM glue: player transport on `window.__onlymusic` (playerApi first, video/DOM fallback), `remoteNext`/`remotePrevious`, affirmative-click for “Are you there?”/still-listening prompts, `_lact` heartbeat every 60 s, throttled player state diagnostics. Only acts on `music.youtube.com`. |
+| 1 | `adblock.js` v0.5.0 | document start | all | Hook `fetch`/XHR/`JSON.parse`/`ytInitialPlayerResponse`/`ytInitialData`; prune ad keys from player/feed/next responses; dismiss enforcement and still-watching prompts; report prune counters. Host-gated to `youtube.com` (includes `music.youtube.com`). |
+| 2 | `background.js` v0.6.0 | document start | all | Visibility spoof, swallowed lifecycle events, 3 s transition window, pause net, stall watchdog, audio-interruption gating; exposes `window.__onlymusicBg` (top YouTube frame only). Forked from Onlyu with namespace rename only. |
+| 3 | `music.js` v0.4.1 | document start | top frame only | YTM glue: player transport on `window.__onlymusic` (playerApi first, video/DOM fallback), `remoteNext`/`remotePrevious`, affirmative-click for “Are you there?”/still-listening prompts, `_lact` heartbeat every 60 s, throttled player state diagnostics. Only acts on `music.youtube.com`. |
 | 4 | `ui-cleanup.js` v0.1.0 | document end | all | CSS-hide YTM promo/upsell/install renderers and leftover ad containers; hide short CTA links/buttons by whole-label match (“Open in app”, “Get YouTube Music Premium”); force `<html dark>`. Only acts on `music.youtube.com`. |
 
 Rules for every module:
@@ -98,6 +98,8 @@ Payloads are plain objects with a `type` string. Unknown types decode to `.unkno
 | `log` | `{ script, level, message }` | Milestones and errors only | `os_log` / diagnostics |
 | `navigation` | `{ url }` | Origin + pathname + search changed | Diagnostics |
 | `player` | `{ event: "playing" \| "paused" \| "videoChanged", videoId, title, artist, currentTime, duration, rate }` | `music.js` state reporter on change | Diagnostics (os_log debug) |
+| `pagePlaying` | `{ videoId, untouched }` | `music.js`, when the page starts playing during native playback | `untouched` (its play button): native plays or pauses. Otherwise the page gets the sound back |
+| `nativeCommand` | `{ action, time }` | `music.js`, when a media button reaches the page during native playback | `NativePlayback` performs it |
 | `stats` | `{ script, pruned, blocked, dismissed, ssai }` | `adblock.js` counters changed (throttled 1.2 s) | Diagnostics |
 
 ### Native → page
@@ -105,7 +107,7 @@ Payloads are plain objects with a `type` string. Unknown types decode to `.unkno
 Native drives the page only through namespaced globals:
 
 - `window.__onlymusicBg.*`: `leaveForeground()`, `enterForeground()`, `resume()`, `isPlaying()`, `resumeAfterInterruption()`, `remotePause()`, `remotePlay()`, `remoteToggle()`, `remoteSeek(t)`.
-- `window.__onlymusic.*`: `play()`, `pause()`, `seek(t)`, `next()`, `previous()`, `remoteNext()`, `remotePrevious()`, `getState()`, `hasPlayerApi()`.
+- `window.__onlymusic.*`: `play()`, `pause()`, `seek(t)`, `next()`, `previous()`, `remoteNext()`, `remotePrevious()`, `getState()`, `hasPlayerApi()`, `streamProbe()`.
 
 `music.js` uses `ytmusic-player.playerApi` first (fallback `#movie_player`), then the `<video>` element. If none of the API names exist, `next()`/`previous()` click YTM's real `.next-button`/`.previous-button` or exact `aria-label` buttons. This is deliberate: YouTube Music is replacing `ytmusic-player-bar` with “Wiz” miniplayer components, so no core feature depends on the player-bar DOM.
 
@@ -171,6 +173,10 @@ Device findings inherited from Onlyu (same audio stack, same iOS): a mixable ses
 
 ## 8. Native AVPlayer / gapless integration points
 
+N1 is built (`Playback/NativePlayback.swift`, started only from the diagnostics sheet). While it owns
+playback, `BackgroundPlaybackKeeper` installs no web lock-screen controls and doesn't release the
+audio session. The points below are the contract for it and later milestones.
+
 Not implemented in v0.1. Full design: [NATIVE_AUDIO.md](NATIVE_AUDIO.md). The hooks that exist now so the native phase can be added incrementally:
 
 - **Audio session**: the single non-mixable playback category is set at launch and shared by WebKit and any future native player owner. `PlaybackAudioSession.activateExclusive()` is an alias of `activate()` (no mode switch). `BackgroundPlaybackKeeper` should call into the native coordinator on `willResignActive` (latch/leave), `didEnterBackground`, `didBecomeActive` (hand-back), and interruptions, instead of unconditionally installing `WebFallbackRemoteControl`.
@@ -192,11 +198,15 @@ Onlymusic/App/BrowserModel.swift            owns DiagnosticsStore + BrowserContr
 Onlymusic/App/PlaybackAudioSession.swift    single stable non-mixable playback session
 Onlymusic/App/BackgroundPlaybackKeeper.swift notification-driven background lifecycle
 Onlymusic/App/WebFallbackRemoteControl.swift lock-screen/Now Playing owner for web playback
+Onlymusic/App/RemoteCommandTargets.swift     lock-screen buttons, shared by the web and native owners
 Onlymusic/Web/BrowserController.swift       single web view, navigation policy, bridge handler, gesture
 Onlymusic/Web/WebViewContainer.swift        SwiftUI UIViewRepresentable wrapper hosting BrowserController.rootView
 Onlymusic/Web/WebViewConfigurationBuilder.swift  fixed WKWebView configuration
 Onlymusic/Web/ScriptLoader.swift            module order + WKUserScript creation
 Onlymusic/Web/ContentRuleStore.swift        compile/cache adblock-rules.json
+Onlymusic/Playback/StreamProbe.swift        native stream test (diagnostics only, NATIVE_AUDIO §5.1)
+Onlymusic/Playback/NativePlayback.swift     plays one track through AVPlayer on request (NATIVE_AUDIO §5.2)
+Onlymusic/Playback/NativeButton.swift       tells a real play/pause press from a stray one
 Onlymusic/Bridge/BridgeMessage.swift        typed page→native payloads
 Onlymusic/Features/DiagnosticsStore.swift   ring buffer, script/stats state, snapshot
 Onlymusic/Features/DiagnosticsView.swift    hidden diagnostics sheet

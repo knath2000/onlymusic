@@ -10,10 +10,12 @@
 //   3. Refresh `window._lact` every minute so YouTube Music's idle check does not go stale
 //      during long background playback (same trick NouTube uses for YouTube).
 //   4. A tiny state reporter for diagnostics (player events are logged at debug level).
+//   5. streamProbe(): what audio streams the page itself was offered (diagnostics only).
+//   6. Hand-over to and from the native player (App side: Playback/NativePlayback.swift).
 (function () {
   'use strict';
 
-  var VERSION = '0.2.0';
+  var VERSION = '0.4.1';
   var SCRIPT = 'music';
 
   function post(payload) {
@@ -222,6 +224,173 @@
     if (ok) { log('info', 'remote previous'); }
     return ok;
   };
+
+  // ===========================================================================
+  // Native stream test, page half (docs/NATIVE_AUDIO.md, N0)
+  // ===========================================================================
+
+  /**
+   * JSON describing the audio streams in the page's own player response, or '' without a
+   * player. Reads what is already there: no request, and no addresses in the answer.
+   */
+  api.streamProbe = function () {
+    try {
+      var p = playerApi();
+      if (!p) { return ''; }
+      var current = state().videoId;
+      var response = (typeof p.getPlayerResponse === 'function' && p.getPlayerResponse()) || {};
+      var details = response.videoDetails || {};
+      var streaming = response.streamingData || {};
+      var out = {
+        videoId: current,
+        // The response can still describe the previous track just after a change.
+        matches: !!current && details.videoId === current,
+        trackType: String(details.musicVideoType || ''),
+        audioFormats: 0,
+        direct: [],
+        ciphered: [],
+        hls: !!streaming.hlsManifestUrl,
+        sabr: !!streaming.serverAbrStreamingUrl,
+        ads: false
+      };
+      var formats = streaming.adaptiveFormats || [];
+      for (var i = 0; i < formats.length; i++) {
+        var format = formats[i] || {};
+        if (!/^audio\//.test(String(format.mimeType || ''))) { continue; }
+        out.audioFormats += 1;
+        if (format.url) { out.direct.push(Number(format.itag)); }
+        else if (format.signatureCipher || format.cipher) { out.ciphered.push(Number(format.itag)); }
+      }
+      // adblock.js has already removed the ad fields, so it says whether there were any.
+      var ads = window.__onlymusicAds;
+      out.ads = !!(ads && ads.adVideos && ads.adVideos.indexOf(current) >= 0);
+      return JSON.stringify(out);
+    } catch (e) {
+      log('warn', 'stream probe failed: ' + ((e && e.name) || 'error'));
+      return '';
+    }
+  };
+
+  // ===========================================================================
+  // Hand-over to and from the native player (docs/NATIVE_AUDIO.md, N1)
+  // ===========================================================================
+
+  // While `active`, native owns the sound. background.js reads this and stands down.
+  var native = { active: false, playing: false, videoId: '', yieldedAt: 0 };
+  window.__onlymusicHandoff = {
+    active: function () { return native.active; },
+    isPlaying: function () { return native.active && native.playing; }
+  };
+
+  // Lock-screen, Control Center and headphone buttons can reach WebKit instead of the app, and
+  // would start the paused page. While native is active they are passed on to it; otherwise the
+  // page's own handlers are untouched.
+  var ACTIONS = ['play', 'pause', 'nexttrack', 'previoustrack', 'seekto'];
+  var pageHandlers = {};
+  var setHandler = null;
+  try {
+    var session = navigator.mediaSession;
+    if (session && typeof session.setActionHandler === 'function') {
+      setHandler = session.setActionHandler.bind(session);
+      session.setActionHandler = function (action, handler) {
+        pageHandlers[action] = handler;
+        if (native.active && ACTIONS.indexOf(action) >= 0) { return; }
+        setHandler(action, handler);
+      };
+    }
+  } catch (e) { setHandler = null; }
+
+  function routeCommands(toNative) {
+    if (!setHandler) { return; }
+    ACTIONS.forEach(function (action) {
+      try {
+        setHandler(action, toNative ? function (details) {
+          post({ type: 'nativeCommand', action: action, time: Number(details && details.seekTime) || 0 });
+        } : pageHandlers[action] || null);
+      } catch (e) { /* action not supported */ }
+    });
+  }
+
+  function endNative() {
+    native.active = false;
+    native.playing = false;
+    routeCommands(false);
+  }
+
+  function artworkURL() {
+    try {
+      var list = navigator.mediaSession.metadata.artwork;
+      return String(list[list.length - 1].src || '');
+    } catch (e) { return ''; }
+  }
+
+  function adShowing() {
+    try {
+      var p = playerApi();
+      return !!(p && typeof p.getPresentingPlayerType === 'function' && p.getPresentingPlayerType() === 2);
+    } catch (e) { return false; }
+  }
+
+  // While the page loads or reloads its stream, its position can read 0.
+  function settled(v) {
+    try {
+      var p = playerApi();
+      return !!v && v.readyState >= 3 && !v.seeking && !(p && p.getPlayerState() === 3);
+    } catch (e) { return false; }
+  }
+
+  /**
+   * Pauses the page for native. JSON `{ time, artwork }`, 'wait' while its position can't be
+   * trusted, or '' if the page can't hand over.
+   */
+  api.yieldToNative = function (videoId) {
+    var bg = window.__onlymusicBg;
+    var s = state();
+    if (native.active || !videoId || s.videoId !== videoId || adShowing() ||
+        !bg || typeof bg.remotePause !== 'function') { return ''; }
+    if (!settled(currentVideo())) { return 'wait'; }
+    native.active = true;
+    native.playing = true;
+    native.videoId = videoId;
+    native.yieldedAt = s.currentTime;
+    routeCommands(true);
+    bg.remotePause();
+    return JSON.stringify({ time: s.currentTime, artwork: artworkURL() });
+  };
+
+  api.setNativePlaying = function (playing) {
+    native.playing = !!playing;
+    return true;
+  };
+
+  /** Native is done. `time` null leaves the page's own position alone. */
+  api.resumeFromNative = function (videoId, time, playing) {
+    endNative();
+    if (state().videoId !== videoId) { return false; }
+    if (time !== null) { api.seek(time); }
+    var bg = window.__onlymusicBg;
+    if (playing && bg && typeof bg.remotePlay === 'function') { return bg.remotePlay(); }
+    return true;
+  };
+
+  /** Native is done and another track is wanted. */
+  api.skipFromNative = function (forward) {
+    endNative();
+    var bg = window.__onlymusicBg;
+    if (bg && typeof bg.remoteSkip === 'function') { bg.remoteSkip(); }
+    return forward ? api.remoteNext() : api.remotePrevious();
+  };
+
+  // The page started playing. Where it handed over, this was its play button: the page pauses
+  // again and native gets the press. Another track or position takes the sound back.
+  document.addEventListener('play', function (event) {
+    var v = currentVideo();
+    if (!native.active || !event || event.target !== v) { return; }
+    var videoId = state().videoId;
+    var untouched = videoId === native.videoId && Math.abs(Number(v.currentTime) - native.yieldedAt) < 1;
+    if (untouched) { window.__onlymusicBg.remotePause(); }
+    post({ type: 'pagePlaying', videoId: videoId, untouched: untouched });
+  }, true);
 
   // ===========================================================================
   // "Are you there?" / still-listening prompts

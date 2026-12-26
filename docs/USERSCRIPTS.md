@@ -13,12 +13,14 @@ page load.
 
 ---
 
-## 1. `adblock.js` v0.4.0
+## 1. `adblock.js` v0.5.0
 
 - **Injection:** document start, all frames.
 - **Host gate:** `youtube.com` / `youtube-nocookie.com` / `youtu.be` (includes `music.youtube.com`).
   Non-YouTube frames only announce themselves.
-- **Global:** `window.__onlymusicAds = { version, pruned, blocked, dismissed, ssai }`.
+- **Global:** `window.__onlymusicAds = { version, pruned, blocked, dismissed, ssai, adVideos }`.
+  `adVideos` holds the last 20 video IDs whose player response listed ads (empty lists don't
+  count); `music.js` `streamProbe()` reads it.
 
 ### 1.1 Layers
 
@@ -129,12 +131,12 @@ page load.
 
 ---
 
-## 3. `music.js` v0.2.0
+## 3. `music.js` v0.4.1
 
 - **Injection:** document start, top frame only. Only acts on `music.youtube.com`; elsewhere it
   only announces itself.
 - **Global:** `window.__onlymusic = { version, ready, hasPlayerApi, getState, play, pause, seek,
-  next, previous, remoteNext, remotePrevious }`.
+  next, previous, remoteNext, remotePrevious, streamProbe }`.
 
 ### 3.1 Player transport
 
@@ -183,7 +185,33 @@ page load.
 - Native `DiagnosticsStore` only logs `player` events at os_log debug level (not the ring buffer),
   so the reporter is cheap.
 
-### 3.4 Failure modes
+### 3.4 `streamProbe()` (diagnostics only)
+
+- Returns JSON about the audio streams in the page's own player response: `{ videoId, matches,
+  trackType, audioFormats, direct, ciphered, hls, sabr, ads }`, or `''` without a player.
+- `direct` / `ciphered` are itags with a plain link or one needing a signature. `matches` is false
+  while the response still describes another track.
+- Makes no request and never returns an address. Used by the diagnostics sheet's "Test current
+  track" ([NATIVE_AUDIO.md](NATIVE_AUDIO.md) §5.1).
+
+### 3.5 Hand-over to the native player
+
+Used by `NativePlayback` (NATIVE_AUDIO §5.2). `window.__onlymusicHandoff` (`active()`, `isPlaying()`)
+makes `background.js` stand down while native has the sound.
+
+| Call | Effect |
+| --- | --- |
+| `yieldToNative(videoId)` | Pauses the page; returns JSON `{ time, artwork }`, `'wait'` while the page is loading, or `''` (other track, ad, already native) |
+| `resumeFromNative(videoId, time, playing)` | Ends native mode; seeks unless `time` is null, then plays or stays paused. Another track is left alone |
+| `skipFromNative(forward)` | Ends native mode and goes to the next or previous track |
+| `setNativePlaying(playing)` | Keeps `isPlaying()` right |
+
+While native is active, the page's media-button handlers (`navigator.mediaSession`) are replaced by
+ones that post `nativeCommand`, and restored after. If the page starts playing, it posts
+`pagePlaying`; where it handed over (its own play button) it first pauses itself again, and native gets
+the press.
+
+### 3.6 Failure modes
 
 - playerApi temporarily absent → transport returns false / falls back to `<video>`; `hasPlayerApi()`
   reports false in diagnostics.

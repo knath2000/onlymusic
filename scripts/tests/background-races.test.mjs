@@ -208,6 +208,25 @@ const cases = {
     assert.deepEqual(calls, [['seek', 42], ['play']]);
     assert.equal(p.video.currentTime, 10);
   },
+  'native playback: locking leaves the web player paused, and it can take over again'() {
+    const p = page();
+    let active = true;
+    p.window.__onlymusicHandoff = { active: () => active, isPlaying: () => active };
+    p.bg.remotePause();
+    p.advance(5000);
+    p.bg.leaveForeground();
+    p.advance(1000);
+    assert.equal(p.bg.resume(), false);
+    p.advance(5000);
+    assert.equal(p.video.paused, true);
+    assert.equal(p.bg.isPlaying(), true, 'native counts as playing');
+    assert.equal(p.bg.shouldBePlaying(), false, 'the web track guard stays out of it');
+    active = false;
+    p.bg.remotePlay();
+    p.advance(1000);
+    assert.equal(p.video.paused, false);
+    assert.equal(p.bg.shouldBePlaying(), true);
+  },
   '#9 play after locking while paused counts as playing'() {
     const p = page();
     p.tapPause();

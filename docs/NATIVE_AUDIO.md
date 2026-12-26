@@ -1,6 +1,6 @@
 # Native AVPlayer / gapless playback
 
-Status: **design only — not implemented in v0.1.** v0.1 ships web playback (YouTube Music's own
+Status: **N1 (one track, on request) works on the iPhone in build 4, with one known issue (§5.2).** Several N1 checks are still open. The web player is still the default. v0.1 ships web playback (YouTube Music's own
 player in `WKWebView`) with the background and lock-screen engine forked from Onlyu. This document
 is the plan for adding a native `AVPlayer`/`AVQueuePlayer` owner so tracks can be gapless (and
 optionally crossfaded) without giving up the web fallback.
@@ -75,6 +75,18 @@ From the research in [RESEARCH.md](RESEARCH.md) and Kaset’s ADR-0058:
   the way the web player reports it. Kaset reports played seconds on the response’s schedule (and
   once more when the track is left). Without this, Recently played and recommendations will not
   learn from native listening. Stage B acceptance includes history updating.
+
+### 2.1 What Onlyu found on the same iPhone (2026-12-25)
+
+Onlyu now plays videos natively, and its results change the stream order above:
+
+- Its page offered no usable stream: audio formats had no direct links (SABR-only), and the one page
+  checked for HLS had none. Not yet known for YouTube Music.
+- One cookie-free request as the `IOS_PRODUCER` client returned an HLS manifest that AVPlayer plays.
+- That request sometimes meets the bot check. It did over IPv6 on home Wi-Fi and cellular; the same
+  video played over IPv4 through a VPN. Whether IPv6 itself is the cause is not proven.
+- Rules carried over: no login cookies on such requests, no workaround for a bot check, no retries,
+  and never log a stream address.
 
 ## 3. Components
 
@@ -176,12 +188,75 @@ Onlymusic/Scripts/
 
 | Step | Deliverable | Acceptance on device (free account, iPhone 14 Pro / iOS 27.4) |
 | --- | --- | --- |
-| N0 | Resolver probe (diagnostics only, no playback) | For 5 tracks, log whether a direct AAC candidate exists, its itag, and whether the response was HLS/file/SABR-only; never plays audio. |
-| N1 | `NativeQueuePlayer` + `NativeRemoteControl`, manual “Play current track natively” diagnostics action | Track plays through AVPlayer; clock matches web; lock-screen controls/artwork work; kill/fail falls back to web at the same time. |
+| N0 (built, build 2; first phone result in, more in §5.2) | Stream test in the diagnostics sheet, no playback | §5.1 |
+| N1 (built, build 4; first phone pass done, one known issue, §5.2) | `NativeQueuePlayer` + `NativeRemoteControl`, manual “Play current track natively” diagnostics action | Track plays through AVPlayer; clock matches web; lock-screen controls/artwork work; kill/fail falls back to web at the same time. |
 | N2 | Stage A handoff with next-track preloading | Play a queue of 5 tracks; lock screen; let **two tracks auto-advance** under lock with no audible gap longer than ~0.5 s and no silence; unlock resumes web at the matching time. Locked session with no next-track candidate stays on web. |
 | N3 | Stage B native-primary with YTM UI transport + queue mirror | Tapping play/pause/next/previous/seek in the web UI drives native; queue changes, repeat/shuffle, radio continuation; 10-minute run with no desync; fallback on a track with no direct stream. |
 | N4 | History reporting + quality | Recently played shows native-played tracks; Premium account receives 256 kbps where the solver succeeds, otherwise guest 128 kbps; no ads are heard on a free account. |
 | N5 (optional) | Crossfade + CarPlay/Siri | Crossfade at 0/5/12 s settings with seek/queue edits cancelling cleanly; CarPlay Now Playing/next/prev. |
+
+### 5.1 N0: stream test
+
+"Test current track" in the diagnostics sheet checks two sources for the loaded track:
+
+- **page** — `music.js` `streamProbe()`: what the page's own response offers (no request);
+- **app** — `Playback/StreamProbe.swift`: one cookie-free `IOS_PRODUCER` request, plus one fetch of
+  the playlist it names. It identifies itself as another YouTube app, as Onlyu's does.
+
+A Mac run on 2026-12-26 returned a playlist with separate audio tracks for one public track. Onlyu
+showed that a Mac result doesn't predict the phone's, so only the phone checks (TESTING §5.1) count.
+
+| Phone result | Next step |
+| --- | --- |
+| Page offers HLS or direct audio without ads | Plan N1 on the page's stream |
+| Only the app request works, on every track | Plan N1 on that, with the web player as fallback |
+| Some bot checks | Decide: native first with web fallback, as in Onlyu, or stop |
+| Neither works for music tracks | Stop native work and keep the web player |
+
+A working stream doesn't prove gapless playback; N1 and N2 test that.
+
+First iPhone result (2026-12-26, home Wi-Fi, IPv6, VPN off, one audio-only song): the page offered
+only ciphered SABR audio, with ads, so the page route is out for that track. The app request
+returned a stream without ads or a bot check. One track says little about reliability.
+
+### 5.2 N1: one track, on request
+
+`Playback/NativePlayback.swift`, started by "Play this track natively" in the diagnostics sheet.
+
+- One stream request per tap, no retries. The audio-only HLS playlist is played (AAC-LC, about
+  128 kbps), so no video is downloaded. Without a separate audio playlist native doesn't start.
+- The web player keeps playing until the stream is ready, then yields. It takes over again at
+  native's position on failure and on "Return to web player"; at the end of the track and on
+  next/previous it changes track itself. Picking another track or position in the page also ends
+  native. The page's play button controls native, but the page looks paused meanwhile.
+- Taking the sound from the page can send it a play/pause command nobody pressed (seen on the
+  iPhone within a second of each start, not in the simulator). `NativeButton` ignores those: through
+  the page, in the first 2 s and during interruptions. The log shows each command and its use.
+- WebKit taking the sound back interrupts the app's own session and never ends it.
+  `BackgroundPlaybackKeeper` ignores an interruption within 2 s of native's release, and leaves
+  interruptions to `NativePlayback` while native owns the sound.
+- WebKit is a second Now Playing client (`com.apple.WebKit.GPU`) and keeps the lock screen for a
+  few seconds after its page pauses. Buttons pressed then reach the page, which passes them to
+  native (USERSCRIPTS §3.5). Until iOS drops WebKit's entry (about 6 s after locking in the
+  simulator) the lock screen can show the page's old position and no artwork.
+- `ONLYMUSIC_NATIVE_FAIL=start|play` (Debug) forces a failure before starting or 8 s in.
+  `ONLYMUSIC_EASY_DIAGNOSTICS=1` (Debug) opens the sheet with a two-finger tap, for the simulator.
+
+iPhone, build 4 (2026-12-26): the stray command is confirmed. iOS sent the page `pause` within a
+second of native starting; it was ignored and native kept playing.
+
+**Known issue:** pressing the page's play button during native playback paused native, but the page
+didn't stay paused. The web player ran on from its old position (6.35 s to 21.35 s) while the app
+still counted native as the owner, so background recovery stood down (`skip:handoff-active`). It
+sounded right to the user, and the next press returned to web. The simulator doesn't show this. The
+page's pause inside its own `play` event has to be checked and repeated, or ownership given back.
+
+Simulator (iOS 27.3, signed out, 2026-12-26): start, return, lock, pause/play/seek from the lock
+screen, track end while locked, page play and both forced failures passed. The simulator doesn't
+draw the lock-screen play buttons (same with the previous commit), but they work.
+
+Not covered: gapless, preloading, history and Premium quality. The audio segments carry no visible
+trimming information, so N2 must measure whether gaps are inaudible.
 
 ## 6. Risks and non-goals
 

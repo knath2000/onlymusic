@@ -61,6 +61,12 @@ const prunedAfterPlayer = state().pruned, blockedAfterPlayer = state().blocked;
 assert.equal(prunedAfterPlayer, 1);
 assert.equal(blockedAfterPlayer, 5);
 
+assert.deepEqual([...state().adVideos], ['v'], 'video with ads remembered');
+JSON.parse('{"adPlacements":[],"playerAds":[],"adBreakHeartbeatParams":"x","videoDetails":{"videoId":"clean"}}');
+assert.deepEqual([...state().adVideos], ['v'], 'empty ad lists are not ads');
+window.__onlymusicAds.pruned = prunedAfterPlayer;
+window.__onlymusicAds.blocked = blockedAfterPlayer;
+
 // 2. JSON.parse prunes feed ads recursively, keeps real content
 const feed = JSON.parse(JSON.stringify({
   contents: [

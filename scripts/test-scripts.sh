@@ -20,6 +20,16 @@ for suite in adblock:adblock background:background background-races:background m
   pids+=($!)
 done
 
+if command -v swiftc >/dev/null 2>&1; then
+  probe_dir="$(mktemp -d)"
+  trap 'rm -rf "$probe_dir"' EXIT
+  (swiftc Onlymusic/Playback/StreamProbe.swift Onlymusic/Playback/NativeButton.swift scripts/tests/stream-probe/main.swift \
+    -o "$probe_dir/stream-probe" && "$probe_dir/stream-probe") &
+  pids+=($!)
+else
+  echo "swiftc not found; skipping stream-probe" >&2
+fi
+
 status=0
 for pid in "${pids[@]}"; do
   wait "$pid" || status=1

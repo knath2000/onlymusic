@@ -73,7 +73,14 @@ final class WebFallbackRemoteControl {
     private let webViewProvider: () -> WKWebView?
     private let diagnostics: DiagnosticsStore
 
-    private var remoteCommandTokens: [(MPRemoteCommand, Any)] = []
+    private lazy var targets = RemoteCommandTargets(.init(
+        play: { [weak self] in self?.handleRemotePlay() },
+        pause: { [weak self] in self?.handleRemotePause() },
+        toggle: { [weak self] in self?.handleRemoteToggle() },
+        seek: { [weak self] in self?.handleRemoteSeek(to: $0) },
+        next: { [weak self] in self?.handleRemoteNext() },
+        previous: { [weak self] in self?.handleRemotePrevious() }
+    ))
     private var refreshTask: Task<Void, Never>?
     private var active = false
     private var nowPlayingPublished = false
@@ -113,7 +120,7 @@ final class WebFallbackRemoteControl {
     func install() {
         guard !active else { return }
         active = true
-        installTargets()
+        targets.install()
         // The session category was fixed non-mixable at launch; do NOT re-categorize or
         // re-activate here — touching an active WebKit session during the lock transition
         // interrupts its audio and causes the audible pause.
@@ -135,7 +142,7 @@ final class WebFallbackRemoteControl {
         refreshTask = nil
         artworkTask?.cancel()
         artworkTask = nil
-        removeTargets()
+        targets.remove()
         clearNowPlaying()
         trackGuard.reset()
         trackKey = nil
@@ -166,69 +173,10 @@ final class WebFallbackRemoteControl {
         }
     }
 
-    /// WKWebView can wipe remote-command targets when its media state changes. New targets are
-    /// added before the old ones are removed so there is never a gap.
     private func refreshTargets() {
         guard active else { return }
-        let old = remoteCommandTokens
-        remoteCommandTokens = []
-        installTargets()
-        for (command, token) in old { command.removeTarget(token) }
+        targets.refresh()
         safetyCheckAt = Date()
-    }
-
-    private func installTargets() {
-        guard remoteCommandTokens.isEmpty else { return }
-        UIApplication.shared.beginReceivingRemoteControlEvents()
-        let center = MPRemoteCommandCenter.shared()
-        center.playCommand.isEnabled = true
-        center.pauseCommand.isEnabled = true
-        center.togglePlayPauseCommand.isEnabled = true
-        center.changePlaybackPositionCommand.isEnabled = true
-        center.nextTrackCommand.isEnabled = true
-        center.previousTrackCommand.isEnabled = true
-
-        let playToken = center.playCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.handleRemotePlay() }
-            return self == nil ? .commandFailed : .success
-        }
-        let pauseToken = center.pauseCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.handleRemotePause() }
-            return self == nil ? .commandFailed : .success
-        }
-        let toggleToken = center.togglePlayPauseCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.handleRemoteToggle() }
-            return self == nil ? .commandFailed : .success
-        }
-        let seekToken = center.changePlaybackPositionCommand.addTarget { [weak self] event in
-            guard let seek = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
-            let position = seek.positionTime
-            Task { @MainActor in self?.handleRemoteSeek(to: position) }
-            return self == nil ? .commandFailed : .success
-        }
-        let nextToken = center.nextTrackCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.handleRemoteNext() }
-            return self == nil ? .commandFailed : .success
-        }
-        let previousToken = center.previousTrackCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.handleRemotePrevious() }
-            return self == nil ? .commandFailed : .success
-        }
-        remoteCommandTokens = [
-            (center.playCommand, playToken),
-            (center.pauseCommand, pauseToken),
-            (center.togglePlayPauseCommand, toggleToken),
-            (center.changePlaybackPositionCommand, seekToken),
-            (center.nextTrackCommand, nextToken),
-            (center.previousTrackCommand, previousToken)
-        ]
-    }
-
-    private func removeTargets() {
-        for (command, token) in remoteCommandTokens {
-            command.removeTarget(token)
-        }
-        remoteCommandTokens.removeAll()
     }
 
     // MARK: Now Playing info from the web player

@@ -18,7 +18,9 @@ struct ContentView: View {
             .sheet(isPresented: $model.isDiagnosticsPresented) {
                 DiagnosticsView(
                     store: model.diagnostics,
-                    onReload: { model.reload() }
+                    onReload: { model.reload() },
+                    onTestStream: { model.testStream() },
+                    onToggleNative: { model.toggleNative() }
                 )
                 .preferredColorScheme(.dark)
             }

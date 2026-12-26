@@ -15,7 +15,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.4.0';
+  var VERSION = '0.5.0';
 
   function post(payload) {
     try {
@@ -30,7 +30,7 @@
 
   if (window.__onlymusicAds) { return; }
 
-  var state = { version: VERSION, pruned: 0, blocked: 0, dismissed: 0, ssai: false };
+  var state = { version: VERSION, pruned: 0, blocked: 0, dismissed: 0, ssai: false, adVideos: [] };
   window.__onlymusicAds = state;
 
   var HOST_RE = /(^|\.)youtube\.com$|(^|\.)youtube-nocookie\.com$|^youtu\.be$/;
@@ -51,6 +51,8 @@
 
   // Removed from player responses.
   var PLAYER_AD_KEYS = ['adPlacements', 'playerAds', 'adSlots', 'adBreakHeartbeatParams'];
+  // The ones that list actual ads; empty lists are not ads.
+  var AD_LIST_KEYS = ['adPlacements', 'playerAds', 'adSlots'];
 
   // Removed anywhere inside feed / search / next / browse responses.
   // The first ten are from the documented table; the rest are candidates to verify on device.
@@ -156,6 +158,20 @@
     return Object.prototype.hasOwnProperty.call(object, key);
   }
 
+  /** Remembers which videos' player responses came with ads (read by music.js streamProbe). */
+  function noteAds(node) {
+    var id = node.videoDetails && node.videoDetails.videoId;
+    if (!id || state.adVideos.indexOf(id) >= 0) { return; }
+    for (var i = 0; i < AD_LIST_KEYS.length; i++) {
+      var list = node[AD_LIST_KEYS[i]];
+      if (list && list.length > 0) {
+        state.adVideos.push(id);
+        if (state.adVideos.length > 20) { state.adVideos.shift(); }
+        return;
+      }
+    }
+  }
+
   /**
    * Walks a parsed response and deletes ad keys in place.
    * Returns the number of keys removed. Iterative (explicit stack) to survive deep payloads.
@@ -178,6 +194,7 @@
         continue;
       }
 
+      noteAds(node);
       for (var p = 0; p < PLAYER_AD_KEYS.length; p++) {
         var playerKey = PLAYER_AD_KEYS[p];
         if (hasOwn(node, playerKey)) {

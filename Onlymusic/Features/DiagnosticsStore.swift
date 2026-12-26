@@ -37,6 +37,17 @@ final class DiagnosticsStore: ObservableObject {
     @Published private(set) var contentRules: ContentRuleState = .pending
     @Published private(set) var lastBridgeMessageAt: Date?
 
+    enum PlaybackOwner: String { case web, loading = "web (loading native)", native }
+
+    /// Which player has the sound, and why native last didn't (set by `NativePlayback`).
+    @Published var playbackOwner = PlaybackOwner.web
+    @Published var nativeNote: String?
+
+    /// Native stream test results, oldest first. Lost when the app closes.
+    @Published private(set) var streamProbes: [StreamProbe.Result] = []
+    @Published private(set) var isProbingStream = false
+    @Published private(set) var streamProbeNote: String?
+
     let startedAt = Date()
 
     // MARK: Bridge messages
@@ -76,6 +87,12 @@ final class DiagnosticsStore: ObservableObject {
                 message: "stats pruned=\(newStats.pruned) blocked=\(newStats.blocked) dismissed=\(newStats.dismissed) ssai=\(newStats.ssai)"
             )
 
+        case .nativeCommand:
+            break
+
+        case .pagePlaying:
+            Log.log(script: "music", level: "debug", message: "page played during native playback")
+
         case let .unknown(type):
             appendLog(script: "bridge", level: "debug", message: "unknown message type: \(type)")
         }
@@ -105,6 +122,31 @@ final class DiagnosticsStore: ObservableObject {
         }
     }
 
+    // MARK: Native stream test
+
+    /// False while a test is already running.
+    func beginStreamProbe() -> Bool {
+        guard !isProbingStream else { return false }
+        isProbingStream = true
+        streamProbeNote = nil
+        return true
+    }
+
+    /// `nil` means no track was loaded.
+    func endStreamProbe(_ result: StreamProbe.Result?) {
+        isProbingStream = false
+        guard let result else {
+            streamProbeNote = "No track is loaded. Play one first."
+            return
+        }
+        addStreamProbe(result)
+    }
+
+    func addStreamProbe(_ result: StreamProbe.Result) {
+        streamProbes.append(result)
+        Log.log(script: "music", level: "info", message: "stream probe page: \(result.page.summary) app: \(result.app.summary)")
+    }
+
     // MARK: Snapshots
 
     var contentRulesDescription: String {
@@ -124,6 +166,7 @@ final class DiagnosticsStore: ObservableObject {
         lines.append("Content rules: \(contentRulesDescription)")
         lines.append("Page loads finished: \(pageFinishedCount)")
         lines.append("Current URL: \(currentURL ?? "-")")
+        lines.append("Playback owner: \(playbackOwner.rawValue)" + (nativeNote.map { " (last: \($0))" } ?? ""))
         lines.append("Last navigation event: \(lastNavigationURL ?? "-")")
         lines.append("")
         lines.append("Scripts:")
@@ -143,6 +186,13 @@ final class DiagnosticsStore: ObservableObject {
             for name in stats.keys.sorted() {
                 guard let entry = stats[name] else { continue }
                 lines.append("  \(name): pruned=\(entry.pruned) blocked=\(entry.blocked) dismissed=\(entry.dismissed) ssai=\(entry.ssai)")
+            }
+        }
+        if !streamProbes.isEmpty {
+            lines.append("")
+            lines.append("Native stream tests:")
+            for result in streamProbes {
+                lines.append("  \(Self.timestampFormatter.string(from: result.date)) " + result.lines.joined(separator: "\n    "))
             }
         }
         lines.append("")

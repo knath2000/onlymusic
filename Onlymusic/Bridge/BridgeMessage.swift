@@ -11,6 +11,10 @@ enum BridgeMessage: Equatable {
     case navigation(url: String)
     case player(PlayerEvent)
     case stats(ScriptStats)
+    /// The page started playing while native had the sound.
+    case pagePlaying(videoId: String, untouched: Bool)
+    /// A media button reached the page while native had the sound.
+    case nativeCommand(action: String, time: Double)
     case unknown(type: String)
 
     init?(body: Any) {
@@ -38,6 +42,16 @@ enum BridgeMessage: Equatable {
             self = .player(PlayerEvent(dictionary: dictionary))
         case "stats":
             self = .stats(ScriptStats(dictionary: dictionary))
+        case "nativeCommand":
+            self = .nativeCommand(
+                action: dictionary["action"] as? String ?? "",
+                time: (dictionary["time"] as? NSNumber)?.doubleValue ?? 0
+            )
+        case "pagePlaying":
+            self = .pagePlaying(
+                videoId: dictionary["videoId"] as? String ?? "",
+                untouched: (dictionary["untouched"] as? NSNumber)?.boolValue ?? false
+            )
         default:
             self = .unknown(type: type)
         }

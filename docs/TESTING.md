@@ -7,7 +7,7 @@ screen (Debug configuration, inspectable from Safari).
 Before each device pass:
 
 ```bash
-scripts/test-scripts.sh    # syntax + 5 harnesses (adblock, background, background-races, music, ui-cleanup)
+scripts/test-scripts.sh    # syntax + 5 harnesses + the stream-probe Swift checks
 scripts/build.sh           # unsigned compile check
 ```
 
@@ -73,6 +73,23 @@ Record pass/fail and the diagnostics snapshot (`Copy diagnostics`) for any failu
 | R9 | Launch in airplane mode, then reconnect: loads by itself | Pass |
 | R10 | Delete-playlist dialog on a throwaway playlist: nothing is clicked for you | Pass |
 
+### 2026-12-26 — pass 4 (native stream test and one native track; builds 2–4)
+
+- **Change:** native stream test (N0) and "Play this track natively" (N1), both only from the
+  diagnostics sheet; music v0.4.1, adblock v0.5.0. Web playback is still the default.
+- **Verification:** `scripts/test-scripts.sh` (6 harnesses) and `scripts/build.sh` pass.
+- **Device checks** (home Wi-Fi, IPv6, VPN off): build 3 paused itself, fixed in build 4. On build 4
+  the user reported that everything asked for works. The log agrees except for the page button:
+
+| # | Step | Result |
+| --- | --- | --- |
+| N0 | Stream found, no ads, no bot check | 5 of 5 requests, 2 different audio-only songs |
+| N1.1 | Web only: play, lock | Pass (user) |
+| N1.2a | Native keeps playing after it starts | Pass; log: `button pause via page … ignored, not a press` |
+| N1.2b | The page's button pauses and resumes native | **Known issue:** native paused, but the web player ran on (NATIVE_AUDIO §5.2) |
+| N1.2c, N1.3 | Return to web and lock; lock-screen controls | Pass (user); not visible in the copied log |
+| N1.4–N1.6 | Next/track end, headphones, calls, more songs, cellular, next day | Not reported yet |
+
 ---
 
 ## 1. Install, page load, sign-in (Phase 1 — installed and in use; record rows)
@@ -80,7 +97,7 @@ Record pass/fail and the diagnostics snapshot (`Copy diagnostics`) for any failu
 | # | Step | Expected |
 | --- | --- | --- |
 | 1.1 | Open Onlymusic from home screen | Loads `music.youtube.com` dark, header below the status bar, no white flash. |
-| 1.2 | Three-finger double tap | Diagnostics sheet opens. Scripts `adblock` v0.4.0, `background` v0.6.0, `music` v0.2.0, `ui-cleanup` v0.1.0 all green; content rules `active (8 rules)`. |
+| 1.2 | Three-finger double tap | Diagnostics sheet opens. Scripts `adblock` v0.5.0, `background` v0.6.0, `music` v0.3.0, `ui-cleanup` v0.1.0 all green; content rules `active (8 rules)`. |
 | 1.3 | Scroll home | No “Open in app” / “Get the app” banner; no YTM promo mealbar/background promo. Normal album/playlist cards remain. |
 | 1.4 | Tap Sign in, complete Google login | Google account sheet/flow completes inside the app; returns to YouTube Music signed in. |
 | 1.5 | Open Library / a playlist / search | Pages render and navigate inside the same web view; back gesture works. |
@@ -141,7 +158,47 @@ different network/account/time or a known ad-heavy track before concluding.
 | 4.4 | Copy diagnostics | Plain-text snapshot copies; includes versions, URLs, stats, last logs |
 | 4.5 | Sleep timer (once implemented) | Pauses playback at the chosen time (within ~1 s) and can be cancelled |
 
-## 5. Native AVPlayer / gapless (Phase 5, when implemented)
+## 5. Native AVPlayer / gapless (Phase 5)
+
+### 5.1 N0: native stream test (build 2)
+
+Play a track, open diagnostics (three-finger double tap) and tap **Test current track**. Results are
+not saved: tap Copy diagnostics **before closing the app**.
+
+| # | Step | Expected / record |
+| --- | --- | --- |
+| N0.1 | Home Wi-Fi, VPN off: 5 tracks, at least 3 audio-only and 1 music video | `page:` and `app:` lines for each; `type=MUSIC_VIDEO_TYPE_ATV` is audio-only |
+| N0.2 | Cellular, VPN off: 2 tracks | As above, `cellular=1` |
+| N0.3 | Next day, home Wi-Fi: 2 tracks | As above |
+| N0.4 | Play a song, run a test, close the sheet, lock | Playback continues through the test and the lock, no gap |
+| N0.5 | Tap the button with nothing loaded | "No track is loaded", or a result if YouTube Music restored one |
+
+Read the results with the decision table in [NATIVE_AUDIO.md](NATIVE_AUDIO.md) §5.1.
+
+Results so far, 2026-12-26 (N0.1, 2 of 5): two audio-only songs, home Wi-Fi, IPv6: `app: result=ok`
+in 5 of 5 requests, no ads; page ciphered with ads.
+
+### 5.2 N1: play one track natively (build 4)
+
+Diagnostics sheet → "Play this track natively". Each start also adds a stream-test line, so these
+runs count towards N0.1–N0.3.
+
+Build 3, iPhone, 2026-12-26, home Wi-Fi IPv6: stream found 3 of 3 times (one song), but native paused
+within a second (stray command through the page) and the page's play button went back to web. Fixed in
+build 4.
+
+| # | Check | Expected |
+| --- | --- | --- |
+| N1.1 | **Web playback only:** play, lock | No gap, controls as before (do this first) |
+| N1.2a | Start natively, wait 10 s | Keeps playing; the log shows any ignored command |
+| N1.2b | Close diagnostics, press the page's button twice | Pauses, then resumes; owner stays `native` |
+| N1.2c | "Return to web player", then lock | Same position within about 1 s, never two sounds at once, no gap |
+| N1.3 | Lock during native playback; pause, play, seek | No gap. Buttons work at once; time and artwork are right within about 10 s |
+| N1.4 | Next on the lock screen; let a track end while locked | The web player continues with the next track |
+| N1.5 | Remove headphones; take a call | Paused and stays paused; resumes after the call |
+| N1.6 | 5 different tracks, 2 on cellular, 2 the next day | Note any `result=bot` |
+
+### 5.3 Later milestones
 
 Use the acceptance table in [NATIVE_AUDIO.md](NATIVE_AUDIO.md) §5 (N0–N5). Baseline rule: any
 failure in a native milestone must land back on web playback at the same position with lock-screen
@@ -157,6 +214,7 @@ node scripts/tests/background.test.mjs Onlymusic/Scripts/background.js   # ~25 s
 node scripts/tests/background-races.test.mjs Onlymusic/Scripts/background.js  # fake clock
 node scripts/tests/music.test.mjs Onlymusic/Scripts/music.js               # ~3 s
 node scripts/tests/ui-cleanup.test.mjs Onlymusic/Scripts/ui-cleanup.js
+swiftc Onlymusic/Playback/StreamProbe.swift scripts/tests/stream-probe/main.swift -o /tmp/stream-probe && /tmp/stream-probe
 ```
 
 - `background.test.mjs` and `adblock.test.mjs` are Onlyu’s harnesses with the bridge/global names

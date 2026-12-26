@@ -60,6 +60,7 @@ const playerApi = {
 
 const video = {
   tagName: 'VIDEO',
+  readyState: 4,
   paused: false,
   ended: false,
   currentTime: 42.5,
@@ -90,10 +91,17 @@ globalThis.top = globalThis;
 globalThis.document = document;
 globalThis.window.webkit = { messageHandlers: { onlymusic: { postMessage: (m) => messages.push(m) } } };
 
+// The browser's own registry of media-button handlers.
+const handlers = {};
+Object.defineProperty(globalThis, 'navigator', {
+  value: { mediaSession: { setActionHandler(action, fn) { handlers[action] = fn; } } },
+  configurable: true,
+});
+
 const code = fs.readFileSync(process.argv[2], 'utf8');
 vm.runInThisContext(code, { filename: 'music.js' });
 
-assert.ok(messages.some((m) => m.type === 'scriptInstalled' && m.script === 'music' && m.version === '0.2.0'), 'scriptInstalled posted');
+assert.ok(messages.some((m) => m.type === 'scriptInstalled' && m.script === 'music' && m.version === '0.4.1'), 'scriptInstalled posted');
 const api = window.__onlymusic;
 assert.ok(api, 'api global set');
 assert.equal(api.hasPlayerApi(), true, 'playerApi found');
@@ -114,6 +122,114 @@ assert.equal(api.remoteNext(), true);
 assert.equal(calls.nextVideo, 1);
 assert.equal(api.remotePrevious(), true);
 assert.equal(calls.previousVideo, 1);
+
+// streamProbe describes the page's audio streams without giving away any address.
+const SECRET = 'https://r1.googlevideo.com/secret';
+const probe = (response) => {
+  playerApi.getPlayerResponse = () => response;
+  const text = api.streamProbe();
+  assert.ok(!/https?:|googlevideo|secret/.test(text), 'no address in the probe');
+  return JSON.parse(text);
+};
+const audio = (itag, extra) => ({ itag, mimeType: 'audio/mp4; codecs="mp4a.40.2"', ...extra });
+const videoDetails = { videoId: 'abc12345678', musicVideoType: 'MUSIC_VIDEO_TYPE_ATV' };
+
+window.__onlymusicAds = { adVideos: ['abc12345678'] };
+let found = probe({ videoDetails, streamingData: {
+  hlsManifestUrl: SECRET,
+  adaptiveFormats: [audio(140, { url: SECRET }), audio(141, { signatureCipher: 's=1&url=' + SECRET }),
+    { itag: 137, mimeType: 'video/mp4', url: SECRET }],
+} });
+assert.deepEqual(found, { videoId: 'abc12345678', matches: true, trackType: 'MUSIC_VIDEO_TYPE_ATV',
+  audioFormats: 2, direct: [140], ciphered: [141], hls: true, sabr: false, ads: true });
+
+delete window.__onlymusicAds;
+found = probe({ videoDetails, streamingData: { serverAbrStreamingUrl: SECRET, adaptiveFormats: [audio(140), audio(251)] } });
+assert.deepEqual([found.audioFormats, found.direct, found.ciphered, found.hls, found.sabr, found.ads],
+  [2, [], [], false, true, false], 'SABR-only');
+
+assert.equal(probe({ videoDetails: { videoId: 'previous123' } }).matches, false, 'stale response');
+assert.equal(probe(null).matches, false, 'no response yet');
+
+// Hand-over to the native player and back.
+const handoff = window.__onlymusicHandoff;
+const bgCalls = [];
+window.__onlymusicBg = {
+  remotePause() { bgCalls.push('pause'); return true; },
+  remotePlay() { bgCalls.push('play'); return true; },
+  remoteSkip() { bgCalls.push('skip'); return true; },
+};
+const ID = 'abc12345678';
+const pagePlays = (target = video) => listeners.play.forEach((fn) => fn({ target }));
+const reports = () => messages.filter((m) => m.type === 'pagePlaying');
+
+assert.equal(api.yieldToNative('another1234'), '', 'wrong track is not handed over');
+playerApi.getPresentingPlayerType = () => 2;
+assert.equal(api.yieldToNative(ID), '', 'not during an ad');
+playerApi.getPresentingPlayerType = () => 1;
+assert.equal(handoff.active(), false);
+assert.deepEqual(bgCalls, [], 'a refused hand-over leaves the page playing');
+
+video.readyState = 1;
+assert.equal(api.yieldToNative(ID), 'wait', 'the position reads 0 while the page reloads');
+assert.equal(handoff.active(), false);
+video.readyState = 4;
+
+pagePlays();
+assert.equal(reports().length, 0, 'page play is only reported while native is active');
+const pagePlayHandler = () => {};
+window.navigator.mediaSession.setActionHandler('play', pagePlayHandler);
+assert.equal(handlers.play, pagePlayHandler, 'untouched while the page has the sound');
+assert.equal(JSON.parse(api.yieldToNative(ID)).time, 42.5);
+assert.deepEqual([handoff.active(), handoff.isPlaying(), bgCalls.pop()], [true, true, 'pause']);
+assert.equal(api.yieldToNative(ID), '', 'only one hand-over at a time');
+api.setNativePlaying(false);
+assert.equal(handoff.isPlaying(), false);
+
+pagePlays({});
+assert.equal(reports().length, 0, 'other media are ignored');
+// Media buttons that reach the page go to native, and the page's own handlers come back after.
+const commands = () => messages.filter((m) => m.type === 'nativeCommand');
+handlers.play();
+assert.deepEqual(commands().pop(), { type: 'nativeCommand', action: 'play', time: 0 });
+handlers.seekto({ seekTime: 33 });
+assert.equal(commands().pop().time, 33);
+const latePageHandler = () => {};
+window.navigator.mediaSession.setActionHandler('pause', latePageHandler);
+handlers.pause();
+assert.equal(commands().pop().action, 'pause', 'the page cannot take a button back while native is active');
+bgCalls.length = 0;
+pagePlays();
+assert.deepEqual(reports().pop(), { type: 'pagePlaying', videoId: ID, untouched: true });
+assert.deepEqual([handoff.active(), bgCalls.pop()], [true, 'pause'], "the page's play button leaves native in charge");
+video.currentTime = 3;
+pagePlays();
+assert.equal(reports().pop().untouched, false, 'moved by the user or a new track');
+assert.equal(bgCalls.length, 0, 'the page keeps playing there');
+video.currentTime = 42.5;
+const sameTrack = playerApi.getVideoData;
+playerApi.getVideoData = () => ({ video_id: 'another1234' });
+pagePlays();
+assert.equal(reports().pop().untouched, false, 'another track at the same time');
+assert.equal(bgCalls.length, 0);
+playerApi.getVideoData = sameTrack;
+
+assert.equal(api.resumeFromNative(ID, 60, true), true);
+assert.deepEqual([handoff.active(), calls.seekTo, bgCalls.pop()], [false, 60, 'play']);
+assert.deepEqual([handlers.play, handlers.pause, handlers.seekto], [pagePlayHandler, latePageHandler, null]);
+api.yieldToNative(ID); bgCalls.length = 0;
+api.resumeFromNative(ID, 70, false);
+assert.deepEqual([calls.seekTo, bgCalls.length], [70, 0], 'a paused return stays paused');
+api.yieldToNative(ID); bgCalls.length = 0;
+api.resumeFromNative(ID, null, true);
+assert.equal(calls.seekTo, 70, 'no seek when the page keeps its position');
+api.yieldToNative(ID); bgCalls.length = 0;
+assert.equal(api.resumeFromNative('another1234', 5, true), false);
+assert.deepEqual([handoff.active(), calls.seekTo, bgCalls.length], [false, 70, 0], 'another track is left alone');
+api.yieldToNative(ID);
+const nextBefore = calls.nextVideo;
+assert.equal(api.skipFromNative(true), true);
+assert.deepEqual([handoff.active(), calls.nextVideo, bgCalls.pop()], [false, nextBefore + 1, 'skip']);
 
 // The idle prompt is clicked by its affirmative button on the next sweep.
 await new Promise((resolve) => setTimeout(resolve, 2300));

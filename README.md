@@ -17,7 +17,7 @@ It is a **music-only sibling** of [Onlyu](../onlyu), which wraps `m.youtube.com`
 | 2 | Background audio + lock-screen remote (play/pause/seek/next/previous, artwork) | 🟡 implemented (forked from Onlyu, YTM metadata + next/prev added); first device pass positive, detailed checklist in `docs/TESTING.md` §2 still to be recorded |
 | 3 | Ad blocking on a free account (player-response pruning + rules + cleanup) | 🟡 implemented (forked; YTM keys/prompts added); first device pass positive, free-account ad verification in `docs/TESTING.md` §3 still to be recorded |
 | 4 | YTM cleanup and polish (promo banners, sleep timer, diagnostics, app icon) | 🟡 cleanup and edge-to-edge neon app icon implemented; sleep timer planned |
-| 5 | Native AVPlayer / gapless playback | ⬜ designed, not implemented — see [docs/NATIVE_AUDIO.md](docs/NATIVE_AUDIO.md) |
+| 5 | Native AVPlayer / gapless playback | 🔶 one track on request, from the diagnostics sheet (build 4); gapless not started — see [docs/NATIVE_AUDIO.md](docs/NATIVE_AUDIO.md) |
 
 ## How it works
 
@@ -45,7 +45,7 @@ Background playback uses the recipe Onlyu proved on device, refined after the 20
 
 1. `UIBackgroundModes: audio` and one stable non-mixable `AVAudioSession` `.playback` category configured at launch while inactive. WebKit activates the shared session when media starts; the app never changes category at lock/unlock.
 2. On leaving the foreground: the audio session is left untouched, `background.js` snapshots that playback was running, a background task is held for up to ~28 s, and native calls `resume()` every 150 ms while the page undoes WebKit's transition pauses (skipped during real audio interruptions).
-3. Lock screen: `WebFallbackRemoteControl` publishes `MPNowPlayingInfoCenter` metadata/artwork/progress every 500 ms and handles play/pause/toggle/seek/next/previous from `MPRemoteCommandCenter`. It never re-activates or re-categorizes the session while WebKit is playing.
+3. Lock screen: `WebFallbackRemoteControl` publishes `MPNowPlayingInfoCenter` metadata/artwork/progress when they change (checked every 1 s while playing) and handles play/pause/toggle/seek/next/previous from `MPRemoteCommandCenter`. It never re-activates or re-categorizes the session while WebKit is playing.
 4. On returning to the foreground: remote targets/Now Playing are cleared, but the session is deactivated only if playback is idle.
 
 Native AVPlayer / gapless is a separate, documented phase: the web player stays the primary engine for v0.1, and [docs/NATIVE_AUDIO.md](docs/NATIVE_AUDIO.md) specifies how an `AVQueuePlayer` owner (or a handoff) plugs in without disturbing the proven web fallback.

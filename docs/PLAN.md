@@ -43,8 +43,8 @@ distribution, supporting Android.
   block unambiguous ad hosts (content rules), hide promo/upsell surfaces (`ui-cleanup.js`), and
   dismiss enforcement/idle prompts. Detect server-stitched ads but accept they cannot be removed.
 - **D7 — Native AVPlayer/gapless is a separate owner (Phase 5).** Designed in
-  [NATIVE_AUDIO.md](NATIVE_AUDIO.md); web playback remains default and fallback. No native code
-  ships in v0.1.
+  [NATIVE_AUDIO.md](NATIVE_AUDIO.md); web playback remains default and fallback. Since build 2,
+  v0.1 has a diagnostics-only stream test and, since build 3, one native track on request.
 - **D8 — Personal sideload only.** Free Apple Personal Team, 7-day re-sign; no remote code; same
   ToS/account considerations as Onlyu.
 
@@ -143,12 +143,13 @@ ads; diagnostics stats confirm pruning.
 
 **Acceptance:** sleep timer pauses within 1 s of the target; reload preserves login.
 
-## Phase 5 — Native AVPlayer / gapless (optional, designed)
+## Phase 5 — Native AVPlayer / gapless (optional, in progress)
 
 See [NATIVE_AUDIO.md](NATIVE_AUDIO.md) for components, stream facts and acceptance criteria.
 
-- N0 resolver probe (diagnostics only).
-- N1 `NativeQueuePlayer` + `NativeRemoteControl` with manual native test action and web fallback.
+- N0 resolver probe (diagnostics only). ✅ Build 2; streams found on the iPhone.
+- N1 one track on request (`NativePlayback`) with web fallback. 🔶 Build 4 works on the iPhone; one known issue
+  and some checks open (NATIVE_AUDIO.md §5.2, TESTING.md pass 4).
 - N2 Stage A handoff that survives locked auto-advance (next track preloaded).
 - N3 Stage B native-primary with YTM queue mirror and UI transport.
 - N4 play-history reporting + Premium 256 kbps solver (optional).

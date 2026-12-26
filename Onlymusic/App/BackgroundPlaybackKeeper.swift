@@ -57,6 +57,12 @@ final class BackgroundPlaybackKeeper {
     /// (A future native AVPlayer owner installs its own commands and this controller stands down.)
     private let webFallbackRemote: WebFallbackRemoteControl
 
+    /// True while `NativePlayback` has the sound: it has its own lock-screen controls and session
+    /// handling, and background.js stands down by itself.
+    var nativeOwnsPlayback: () -> Bool = { false }
+    /// When native last gave the sound back to the page.
+    var nativeReleasedAt: () -> Date = { .distantPast }
+
     private var observers: [NSObjectProtocol] = []
     private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
     private var resumeTask: Task<Void, Never>?
@@ -167,7 +173,7 @@ final class BackgroundPlaybackKeeper {
             // them does not re-categorize or re-activate the session.
             var hasTrack = playing
             if !hasTrack { hasTrack = await self.evaluateBool(Self.hasTrackJS) }
-            guard current == self.transition, hasTrack else { return }
+            guard current == self.transition, hasTrack, !self.nativeOwnsPlayback() else { return }
             self.webFallbackRemote.install()
         }
     }
@@ -177,6 +183,12 @@ final class BackgroundPlaybackKeeper {
     func pageDidRestore() {
         guard UIApplication.shared.applicationState != .active else { return }
         handleWillResignActive()
+    }
+
+    /// The web player got the sound back from native. Off screen it needs the lock-screen controls.
+    func nativeDidRelease() {
+        guard UIApplication.shared.applicationState != .active, !nativeOwnsPlayback() else { return }
+        webFallbackRemote.install()
     }
 
     /** Fires when the app is interactive again, or after a transient inactive state (Control Center). */
@@ -210,7 +222,7 @@ final class BackgroundPlaybackKeeper {
                 guard let self, current == self.transition else { return }
                 let playing = await self.evaluateBool(Self.isPlayingJS)
                 guard current == self.transition, !Task.isCancelled else { return }
-                if playing {
+                if playing || self.nativeOwnsPlayback() {
                     self.wentToBackground = false
                     return
                 }
@@ -336,6 +348,18 @@ final class BackgroundPlaybackKeeper {
         let category = session.category.rawValue
         let mode = session.mode.rawValue
         let otherAudio = session.isOtherAudioPlaying
+
+        // NativePlayback handles its own; reacting here too could start the page under it.
+        if nativeOwnsPlayback() {
+            if type == .ended { interruptionActive = false }
+            return
+        }
+        // WebKit taking the sound back from native interrupts the app's session, with no end.
+        if type == .began, !otherAudio, Date().timeIntervalSince(nativeReleasedAt()) < 2 {
+            diagnostics.appendLog(script: "background", level: "info",
+                                  message: "audio interruption ignored: the page took the sound back from native")
+            return
+        }
 
         switch type {
         case .began:

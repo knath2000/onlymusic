@@ -44,6 +44,7 @@ final class BrowserController: NSObject {
     private let diagnostics: DiagnosticsStore
     private let scriptLoader = ScriptLoader()
     private var backgroundKeeper: BackgroundPlaybackKeeper!
+    private var native: NativePlayback!
     private var ruleList: WKContentRuleList?
 
     private var recovery: PageRecovery!
@@ -64,6 +65,11 @@ final class BrowserController: NSObject {
             webViewProvider: { [weak self] in self?.webView },
             diagnostics: diagnostics
         )
+
+        native = NativePlayback(webView: webView, diagnostics: diagnostics)
+        native.onRelease = { [weak self] in self?.backgroundKeeper.nativeDidRelease() }
+        backgroundKeeper.nativeReleasedAt = { [weak self] in self?.native.releasedAt ?? .distantPast }
+        backgroundKeeper.nativeOwnsPlayback = { [weak self] in self?.native.ownsPlayback ?? false }
 
         recovery = PageRecovery(webView: webView, diagnostics: diagnostics) { [weak self] in
             self?.backgroundKeeper.pageDidRestore()
@@ -117,12 +123,56 @@ final class BrowserController: NSObject {
     }
 
     func reload() {
+        _ = native.pageLost()
         if !offlineView.isHidden {
             retryFailedLoad()
         } else if webView.url == nil {
             webView.load(URLRequest(url: Self.startURL))
         } else {
             webView.reload()
+        }
+    }
+
+    // MARK: Native stream test (docs/NATIVE_AUDIO.md, N0)
+
+    /// Checks the loaded track's streams, from the page and from one request of our own.
+    /// Playback is not touched.
+    func runStreamProbe() async {
+        guard diagnostics.beginStreamProbe() else { return }
+        guard let track = await loadedTrack() else {
+            diagnostics.endStreamProbe(nil)
+            return
+        }
+        let app = await StreamProbe.run(videoId: track.page.videoId)
+        diagnostics.endStreamProbe(.init(title: track.title, vpn: usesVPN, page: track.page, app: app))
+    }
+
+    private var usesVPN: Bool { pathMonitor.currentPath.usesInterfaceType(.other) }
+
+    private func loadedTrack() async -> (page: StreamProbe.Page, title: String, artist: String)? {
+        let script = "(function(){try{var m=window.__onlymusic,s=m.getState();return JSON.stringify({probe:m.streamProbe(),title:s.title,artist:s.artist});}catch(e){return '';}})()"
+        struct Answer: Decodable { let probe: String; let title: String; let artist: String }
+        guard let text = try? await webView.evaluateJavaScript(script) as? String,
+              let answer = try? JSONDecoder().decode(Answer.self, from: Data(text.utf8)),
+              let page = try? JSONDecoder().decode(StreamProbe.Page.self, from: Data(answer.probe.utf8)),
+              page.videoId.range(of: "^[A-Za-z0-9_-]+$", options: .regularExpression) != nil else { return nil }
+        return (page, answer.title, answer.artist)
+    }
+
+    // MARK: Native playback (docs/NATIVE_AUDIO.md, N1)
+
+    /// Plays the loaded track natively, or gives the sound back to the web player.
+    func toggleNative() {
+        guard diagnostics.playbackOwner == .web else {
+            native.returnToWeb()
+            return
+        }
+        Task {
+            guard let track = await loadedTrack() else {
+                diagnostics.nativeNote = "No track is loaded. Play one first."
+                return
+            }
+            await native.start(page: track.page, title: track.title, artist: track.artist, vpn: usesVPN)
         }
     }
 
@@ -181,6 +231,13 @@ final class BrowserController: NSObject {
         let gesture = UITapGestureRecognizer(target: self, action: #selector(handleHiddenDiagnosticsGesture(_:)))
         gesture.numberOfTouchesRequired = 3
         gesture.numberOfTapsRequired = 2
+        #if DEBUG
+        // Simulator tools can only make a two-finger tap.
+        if ProcessInfo.processInfo.environment["ONLYMUSIC_EASY_DIAGNOSTICS"] == "1" {
+            gesture.numberOfTouchesRequired = 2
+            gesture.numberOfTapsRequired = 1
+        }
+        #endif
         gesture.cancelsTouchesInView = false
         gesture.delaysTouchesBegan = false
         gesture.delaysTouchesEnded = false
@@ -240,6 +297,7 @@ extension BrowserController: WKNavigationDelegate {
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         diagnostics.appendLog(script: "web", level: "warn", message: "web content process terminated; reloading")
+        if let event = native.pageLost() { recovery.note(event) }
         recovery.recover(fallback: Self.startURL)
     }
 
@@ -313,6 +371,12 @@ extension BrowserController: WKScriptMessageHandler {
         if case let .player(event) = bridgeMessage, message.frameInfo.isMainFrame {
             recovery.note(event)
             if event.event == "progress" { return }
+        }
+        if case let .pagePlaying(videoId, untouched) = bridgeMessage, message.frameInfo.isMainFrame {
+            native.pageStarted(videoId: videoId, untouched: untouched)
+        }
+        if case let .nativeCommand(action, time) = bridgeMessage, message.frameInfo.isMainFrame {
+            native.pageCommand(action, time: time)
         }
         diagnostics.record(bridgeMessage)
     }

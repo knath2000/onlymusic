@@ -6,6 +6,8 @@ import UIKit
 struct DiagnosticsView: View {
     @ObservedObject var store: DiagnosticsStore
     let onReload: () -> Void
+    let onTestStream: () -> Void
+    let onToggleNative: () -> Void
 
     @Environment(\.dismiss) private var dismiss
     @State private var didCopy = false
@@ -16,6 +18,8 @@ struct DiagnosticsView: View {
                 appSection
                 scriptsSection
                 if !store.stats.isEmpty { statsSection }
+                nativeSection
+                streamSection
                 navigationSection
                 logsSection
             }
@@ -91,6 +95,46 @@ struct DiagnosticsView: View {
         }
     }
 
+    private var nativeSection: some View {
+        Section {
+            row("Playback owner", store.playbackOwner.rawValue)
+            Button(store.playbackOwner == .web ? "Play this track natively" : "Return to web player",
+                   action: onToggleNative)
+            if let note = store.nativeNote {
+                Text(note).font(.caption).foregroundStyle(Color.secondary)
+            }
+        } header: {
+            Text("Native playback")
+        } footer: {
+            Text("Plays only the current track with Apple's player, then goes back to the web player. The page's play button controls it, but the page looks paused meanwhile. YouTube's history won't include the part played natively.")
+        }
+    }
+
+    private var streamSection: some View {
+        Section {
+            Button(store.isProbingStream ? "Testing…" : "Test current track", action: onTestStream)
+                .disabled(store.isProbingStream)
+            if let note = store.streamProbeNote {
+                Text(note).font(.caption).foregroundStyle(Color.secondary)
+            }
+            ForEach(store.streamProbes.reversed()) { result in
+                VStack(alignment: .leading, spacing: 2) {
+                    Label(result.app.isUsable ? "App stream found" : "No app stream",
+                          systemImage: result.app.isUsable ? "checkmark.circle" : "xmark.circle")
+                        .font(.callout)
+                        .foregroundStyle(result.app.isUsable ? Color.green : Color.red)
+                    ForEach(result.lines, id: \.self) { line in
+                        Text(line).font(.caption.monospaced())
+                    }
+                }
+            }
+        } header: {
+            Text("Native stream test")
+        } footer: {
+            Text("Asks YouTube once, without your account, whether this track has a stream Apple's player could use. Nothing is played. Copy diagnostics before closing the app: results aren't saved.")
+        }
+    }
+
     private var navigationSection: some View {
         Section("Navigation") {
             VStack(alignment: .leading, spacing: 2) {
@@ -143,6 +187,6 @@ struct DiagnosticsView: View {
 }
 
 #Preview {
-    DiagnosticsView(store: DiagnosticsStore(), onReload: {})
+    DiagnosticsView(store: DiagnosticsStore(), onReload: {}, onTestStream: {}, onToggleNative: {})
         .preferredColorScheme(.dark)
 }

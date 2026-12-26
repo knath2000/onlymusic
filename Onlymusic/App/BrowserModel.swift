@@ -23,4 +23,12 @@ final class BrowserModel: ObservableObject {
     func reload() {
         browser.reload()
     }
+
+    func testStream() {
+        Task { await browser.runStreamProbe() }
+    }
+
+    func toggleNative() {
+        browser.toggleNative()
+    }
 }
