@@ -23,8 +23,8 @@ final class BrowserRootView: UIView {
 ///  - `music.js` handles YouTube Music specifics (idle prompt, `_lact`, playerApi transport);
 ///  - `ui-cleanup.js` hides promo banners and "Open in app" links.
 ///
-/// There is deliberately no second web view, no native tab bar, no custom queue and no
-/// native AVPlayer here yet. See docs/ARCHITECTURE.md §8 for the planned native audio phase.
+/// There is deliberately no second web view, no native tab bar and no custom queue. One track can
+/// be played natively on request (`NativePlayback`, docs/ARCHITECTURE.md §8).
 @MainActor
 final class BrowserController: NSObject {
     static let startURL = URL(string: "https://music.youtube.com/")!
@@ -216,7 +216,7 @@ final class BrowserController: NSObject {
         guard ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
               var presenter = rootView.window?.rootViewController else { return }
         while let presented = presenter.presentedViewController { presenter = presented }
-        diagnostics.appendLog(script: "web", level: "info", message: "opened external link (\(url.host ?? "-"))")
+        diagnostics.log("opened external link (\(url.host ?? "-"))", script: "web")
         presenter.present(SFSafariViewController(url: url), animated: true)
     }
 
@@ -265,14 +265,13 @@ extension BrowserController: WKNavigationDelegate {
         guard Self.allowedSchemes.contains(scheme) else {
             // Never hand off to the native YouTube Music app, Safari, Google Chrome, or a
             // custom URL scheme the page tries to open.
-            Log.web.info("cancelled navigation to scheme \(scheme, privacy: .public)")
-            diagnostics.appendLog(script: "web", level: "info", message: "cancelled \(scheme) navigation")
+            diagnostics.log("cancelled \(scheme) navigation", script: "web")
             decisionHandler(.cancel)
             return
         }
         if isBlockedExternalHost(url) {
             // "Get the app" links to the App Store / Play Store stay out of the shell.
-            diagnostics.appendLog(script: "web", level: "debug", message: "blocked external host \(url.host ?? "-")")
+            diagnostics.log("blocked external host \(url.host ?? "-")", script: "web", level: .debug)
             decisionHandler(.cancel)
             return
         }
@@ -296,7 +295,7 @@ extension BrowserController: WKNavigationDelegate {
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        diagnostics.appendLog(script: "web", level: "warn", message: "web content process terminated; reloading")
+        diagnostics.log("web content process terminated; reloading", script: "web", level: .warn)
         if let event = native.pageLost() { recovery.note(event) }
         recovery.recover(fallback: Self.startURL)
     }
@@ -310,8 +309,7 @@ extension BrowserController: WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        Log.web.error("navigation failed: \(error.localizedDescription, privacy: .public)")
-        diagnostics.appendLog(script: "web", level: "error", message: "navigation failed: \(error.localizedDescription)")
+        diagnostics.log("navigation failed: \(error.localizedDescription)", script: "web", level: .error)
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
@@ -319,8 +317,7 @@ extension BrowserController: WKNavigationDelegate {
         let nsError = error as NSError
         if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled { return }
         if nsError.domain == "WebKitErrorDomain" && nsError.code == 102 { return }
-        Log.web.error("provisional navigation failed: \(error.localizedDescription, privacy: .public)")
-        diagnostics.appendLog(script: "web", level: "error", message: "load failed: \(error.localizedDescription)")
+        diagnostics.log("load failed: \(error.localizedDescription)", script: "web", level: .error)
         // With a page already on screen, keep it. Otherwise say why the screen is empty.
         if !hasLoadedPage || webView.url == nil {
             failedURL = (nsError.userInfo[NSURLErrorFailingURLErrorKey] as? URL) ?? Self.startURL
@@ -340,7 +337,7 @@ extension BrowserController: WKUIDelegate {
         guard navigationAction.targetFrame == nil, let url = navigationAction.request.url else { return nil }
         let scheme = url.scheme?.lowercased() ?? ""
         guard Self.allowedSchemes.contains(scheme), !isBlockedExternalHost(url) else {
-            Log.web.info("cancelled popup to \(url.host ?? scheme, privacy: .public)")
+            diagnostics.log("cancelled popup to \(url.host ?? scheme)", script: "web")
             return nil
         }
         // Ignore the initial about:blank window some popups open before navigating: loading it in
@@ -351,8 +348,7 @@ extension BrowserController: WKUIDelegate {
             return nil
         }
         // Google sign-in and other popups open in the same web view (single-view shell).
-        Log.web.info("popup loaded in same web view: \(url.host ?? "-", privacy: .public)")
-        diagnostics.appendLog(script: "web", level: "info", message: "popup loaded in same web view (\(url.host ?? "-"))")
+        diagnostics.log("popup loaded in same web view (\(url.host ?? "-"))", script: "web")
         webView.load(URLRequest(url: url))
         return nil
     }

@@ -1,6 +1,16 @@
 import Foundation
 import os
 
+/// How serious a log line is. Raw values are what the injected scripts send.
+enum LogLevel: String {
+    case debug, info, warn, error
+
+    /// Unknown levels count as `info`.
+    init(scriptLevel: String?) {
+        self = scriptLevel.flatMap(LogLevel.init(rawValue:)) ?? .info
+    }
+}
+
 /// os_log categories used across the app. Filter Console.app by process "Onlymusic"
 /// (subsystem `com.knath88.onlymusic`).
 enum Log {
@@ -23,16 +33,16 @@ enum Log {
         }
     }
 
-    static func log(script: String, level: String, message: String) {
+    static func log(script: String, level: LogLevel, message: String) {
         let logger = logger(forScript: script)
         switch level {
-        case "error":
+        case .error:
             logger.error("[\(script, privacy: .public)] \(message, privacy: .public)")
-        case "warn":
+        case .warn:
             logger.warning("[\(script, privacy: .public)] \(message, privacy: .public)")
-        case "debug":
+        case .debug:
             logger.debug("[\(script, privacy: .public)] \(message, privacy: .public)")
-        default:
+        case .info:
             logger.info("[\(script, privacy: .public)] \(message, privacy: .public)")
         }
     }

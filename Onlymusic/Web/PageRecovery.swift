@@ -68,7 +68,7 @@ final class PageRecovery {
                 break
             }
         }
-        diagnostics.appendLog(script: "web", level: "info", message: "page recovery: restored=\(restored ? 1 : 0)")
+        diagnostics.log("page recovery: restored=\(restored ? 1 : 0)", script: "web")
         guard restored else { return }
         do { try await Task.sleep(for: .seconds(2)) } catch { return }
         if !playback.playing {

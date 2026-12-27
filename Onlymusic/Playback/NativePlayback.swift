@@ -182,7 +182,7 @@ final class NativePlayback {
         serial += 1
         state = .idle
         diagnostics.nativeNote = reason + " The web player kept playing."
-        log("not started: \(reason)", level: "warn")
+        log("not started: \(reason)", level: .warn)
     }
 
     // MARK: Transport
@@ -308,7 +308,7 @@ final class NativePlayback {
     private func fail(_ reason: String) {
         guard state == .active else { return }
         diagnostics.nativeNote = reason + " The web player took over."
-        log("failed: \(reason)", level: "warn")
+        log("failed: \(reason)", level: .warn)
         // A stall is still "playing"; a stream error can leave the player paused.
         finish("failed", .resume, playing: isPlaying || Date().timeIntervalSince(pausedAt) < 1.5)
     }
@@ -336,7 +336,7 @@ final class NativePlayback {
         }
         Task { [weak self] in
             let ok = await self?.page("window.__onlymusic.\(call)") as? Bool ?? false
-            self?.log("web player resumed ok=\(ok ? 1 : 0)", level: ok ? "info" : "warn")
+            self?.log("web player resumed ok=\(ok ? 1 : 0)", level: ok ? .info : .warn)
             self?.releasedAt = Date()
             self?.onRelease?()
         }
@@ -394,7 +394,7 @@ final class NativePlayback {
             native.fail("The stream stopped working: \(Self.describe(error))")
         }
         add(.AVPlayerItemPlaybackStalled, item) { native, _ in
-            native.log("stalled at \(Self.text(native.position))s", level: "warn")
+            native.log("stalled at \(Self.text(native.position))s", level: .warn)
         }
         add(AVAudioSession.interruptionNotification, AVAudioSession.sharedInstance()) { $0.interrupted($1) }
         add(AVAudioSession.routeChangeNotification, AVAudioSession.sharedInstance()) { $0.routeChanged($1) }
@@ -559,9 +559,8 @@ final class NativePlayback {
         (await page(call) as? NSNumber)?.doubleValue
     }
 
-    private func log(_ message: String, level: String = "info") {
-        diagnostics.appendLog(script: "native", level: level, message: message)
-        Log.log(script: "native", level: level, message: message)
+    private func log(_ message: String, level: LogLevel = .info) {
+        diagnostics.log(message, script: "native", level: level)
     }
 
     private nonisolated static func time(_ seconds: Double) -> CMTime {

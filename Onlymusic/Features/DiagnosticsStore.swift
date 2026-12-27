@@ -15,7 +15,7 @@ final class DiagnosticsStore: ObservableObject {
         let id = UUID()
         let date: Date
         let script: String
-        let level: String
+        let level: LogLevel
         let message: String
     }
 
@@ -63,27 +63,26 @@ final class DiagnosticsStore: ObservableObject {
                 installCount: (previous?.installCount ?? 0) + 1
             )
             if previous == nil {
-                appendLog(script: script, level: "info", message: "script installed v\(version)")
+                appendLog(script: script, level: .info, message: "script installed v\(version)")
             }
-            Log.log(script: script, level: "info", message: "scriptInstalled v\(version)")
+            Log.log(script: script, level: .info, message: "scriptInstalled v\(version)")
 
         case let .log(script, level, text):
-            appendLog(script: script, level: level, message: text)
-            Log.log(script: script, level: level, message: text)
+            log(text, script: script, level: level)
 
         case let .navigation(url):
             lastNavigationURL = url
             currentURL = url
-            Log.log(script: "web", level: "debug", message: "navigation \(url)")
+            Log.log(script: "web", level: .debug, message: "navigation \(url)")
 
         case let .player(event):
-            Log.log(script: "music", level: "debug", message: "player \(event.event) video=\(event.videoId ?? "-")")
+            Log.log(script: "music", level: .debug, message: "player \(event.event) video=\(event.videoId ?? "-")")
 
         case let .stats(newStats):
             stats[newStats.script] = newStats
             Log.log(
                 script: newStats.script,
-                level: "debug",
+                level: .debug,
                 message: "stats pruned=\(newStats.pruned) blocked=\(newStats.blocked) dismissed=\(newStats.dismissed) ssai=\(newStats.ssai)"
             )
 
@@ -91,10 +90,10 @@ final class DiagnosticsStore: ObservableObject {
             break
 
         case .pagePlaying:
-            Log.log(script: "music", level: "debug", message: "page played during native playback")
+            Log.log(script: "music", level: .debug, message: "page played during native playback")
 
         case let .unknown(type):
-            appendLog(script: "bridge", level: "debug", message: "unknown message type: \(type)")
+            appendLog(script: "bridge", level: .debug, message: "unknown message type: \(type)")
         }
     }
 
@@ -103,19 +102,26 @@ final class DiagnosticsStore: ObservableObject {
     func setContentRules(_ state: ContentRuleState) {
         contentRules = state
         if case .failed = state {
-            Log.log(script: "web", level: "error", message: "content rules failed to load")
+            Log.log(script: "web", level: .error, message: "content rules failed to load")
         } else {
-            Log.log(script: "web", level: "info", message: "content rules: \(contentRulesDescription)")
+            Log.log(script: "web", level: .info, message: "content rules: \(contentRulesDescription)")
         }
     }
 
     func notePageFinished(url: String?) {
         pageFinishedCount += 1
         if let url { currentURL = url }
-        Log.log(script: "web", level: "debug", message: "page finished: \(url ?? "-")")
+        Log.log(script: "web", level: .debug, message: "page finished: \(url ?? "-")")
     }
 
-    func appendLog(script: String, level: String, message: String) {
+    /// Writes one line to the diagnostics sheet and to os_log.
+    func log(_ message: String, script: String, level: LogLevel = .info) {
+        appendLog(script: script, level: level, message: message)
+        Log.log(script: script, level: level, message: message)
+    }
+
+    /// The sheet only.
+    private func appendLog(script: String, level: LogLevel, message: String) {
         logs.append(LogEntry(date: Date(), script: script, level: level, message: message))
         if logs.count > Self.maxLogs {
             logs.removeFirst(logs.count - Self.maxLogs)
@@ -144,7 +150,7 @@ final class DiagnosticsStore: ObservableObject {
 
     func addStreamProbe(_ result: StreamProbe.Result) {
         streamProbes.append(result)
-        Log.log(script: "music", level: "info", message: "stream probe page: \(result.page.summary) app: \(result.app.summary)")
+        Log.log(script: "music", level: .info, message: "stream probe page: \(result.page.summary) app: \(result.app.summary)")
     }
 
     // MARK: Snapshots
@@ -198,7 +204,7 @@ final class DiagnosticsStore: ObservableObject {
         lines.append("")
         lines.append("Recent logs:")
         for entry in logs.suffix(60) {
-            lines.append("  \(Self.timestampFormatter.string(from: entry.date)) [\(entry.script)] \(entry.level): \(entry.message)")
+            lines.append("  \(Self.timestampFormatter.string(from: entry.date)) [\(entry.script)] \(entry.level.rawValue): \(entry.message)")
         }
         return lines.joined(separator: "\n")
     }

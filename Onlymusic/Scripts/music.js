@@ -37,8 +37,7 @@
   var isMusicHost = false;
   try { isMusicHost = /(^|\.)music\.youtube\.com$/.test(location.hostname); } catch (e) { isMusicHost = false; }
 
-  var api = window.__onlymusic = { version: VERSION, ready: false };
-  window.__onlymusicReady = false;
+  var api = window.__onlymusic = { version: VERSION };
 
   if (!isTopFrame || !isMusicHost) {
     post({ type: 'scriptInstalled', script: SCRIPT, version: VERSION });
@@ -80,8 +79,6 @@
       try {
         if (typeof p[names[i]] === 'function') {
           p[names[i]].apply(p, args || []);
-          api.ready = true;
-          window.__onlymusicReady = true;
           return true;
         }
       } catch (e) { /* try the next API name */ }

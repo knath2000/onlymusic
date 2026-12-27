@@ -155,9 +155,9 @@ struct DiagnosticsView: View {
             } else {
                 ForEach(store.logs.suffix(60).reversed()) { entry in
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("\(entry.date.formatted(date: .omitted, time: .standard))  [\(entry.script)] \(entry.level)")
+                        Text("\(entry.date.formatted(date: .omitted, time: .standard))  [\(entry.script)] \(entry.level.rawValue)")
                             .font(.caption2.monospaced())
-                            .foregroundStyle(entry.level == "error" ? Color.red : Color.secondary)
+                            .foregroundStyle(entry.level == .error ? Color.red : Color.secondary)
                         Text(entry.message)
                             .font(.caption.monospaced())
                     }

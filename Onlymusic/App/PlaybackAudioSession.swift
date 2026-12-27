@@ -55,12 +55,6 @@ enum PlaybackAudioSession {
         if !categoryIsExclusive { applyCategory() }
     }
 
-    /// Kept as an alias for the native handoff design docs; activates the same single session.
-    @discardableResult
-    static func activateExclusive() -> Bool {
-        activate()
-    }
-
     /// Deactivates the session when playback is idle (foreground return with nothing playing).
     /// Never changes the category and never called while WebKit is still rendering audio.
     static func deactivateIfIdle() {

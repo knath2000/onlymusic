@@ -4,10 +4,8 @@ import WebKit
 
 /// Lock-screen / Control Center remote commands for web playback.
 ///
-/// The audible source is the YouTube Music web player's `<video>` element. The bare mixable
-/// background session does not install `MPRemoteCommandCenter` handlers and is not eligible to
-/// own Now Playing, so a lock-screen press would be lost. This controller owns the lock screen
-/// for that path:
+/// The audible source is the YouTube Music web player's `<video>` element. This controller owns
+/// the lock screen for it:
 ///   - relies on the single non-mixable playback category configured at launch (no lock-time
 ///     session upgrade/flip). It reads the page every 1 s while playing (5 s while paused) and
 ///     publishes to `MPNowPlayingInfoCenter` only when something changed;
@@ -17,8 +15,8 @@ import WebKit
 ///   - loads artwork from YouTube Music's current artwork URL for the lock screen.
 ///
 /// `BackgroundPlaybackKeeper` installs this when the app leaves the foreground with a track
-/// loaded, playing or paused, and uninstalls it on returning. A future native AVPlayer owner should
-/// take over these commands (this controller is the web-fallback owner).
+/// loaded, playing or paused, and uninstalls it on returning. While `NativePlayback` has the
+/// sound it installs its own controls instead.
 @MainActor
 final class WebFallbackRemoteControl {
     private static let pauseJS = "(function(){try{return !!(window.__onlymusicBg && window.__onlymusicBg.remotePause && window.__onlymusicBg.remotePause());}catch(e){return false;}})()"
@@ -85,7 +83,6 @@ final class WebFallbackRemoteControl {
     private var active = false
     private var nowPlayingPublished = false
     private var nowPlayingLoggedKey: String?
-    private var lastExclusiveOK: Bool?
 
     /// What the system was last told, to publish only real changes.
     private var published: (signature: String, elapsed: Double, rate: Double, at: Date)?
@@ -114,8 +111,6 @@ final class WebFallbackRemoteControl {
         self.diagnostics = diagnostics
     }
 
-    var isActive: Bool { active }
-
     /// Called when the app leaves the foreground with web playback in control.
     func install() {
         guard !active else { return }
@@ -125,11 +120,10 @@ final class WebFallbackRemoteControl {
         // re-activate here — touching an active WebKit session during the lock transition
         // interrupts its audio and causes the audible pause.
         let exclusiveOK = PlaybackAudioSession.categoryIsExclusive
-        lastExclusiveOK = exclusiveOK
         safetyCheckAt = Date()
         log("remote-control: installed (web fallback) exclusive=\(exclusiveOK ? 1 : 0) " +
             "session=\(PlaybackAudioSession.statusText())",
-            level: exclusiveOK ? "info" : "warn")
+            level: exclusiveOK ? .info : .warn)
         startRefresh()
     }
 
@@ -162,9 +156,8 @@ final class WebFallbackRemoteControl {
                     PlaybackAudioSession.reapplyCategory()
                     if self.published?.rate ?? 0 > 0 {
                         let ok = PlaybackAudioSession.activate()
-                        self.lastExclusiveOK = ok
                         self.log("remote-control: playback session restored after drift ok=\(ok ? 1 : 0) " +
-                            "session=\(PlaybackAudioSession.statusText())", level: ok ? "info" : "warn")
+                            "session=\(PlaybackAudioSession.statusText())", level: ok ? .info : .warn)
                     }
                 }
                 await self.publishNowPlayingNow()
@@ -328,7 +321,7 @@ final class WebFallbackRemoteControl {
                 if self.artworkAttempts <= 3 {
                     self.artworkRetryAt = Date().addingTimeInterval(Double(self.artworkAttempts) * 2)
                 }
-                self.log("artwork: load failed (\(error.localizedDescription))", level: "warn")
+                self.log("artwork: load failed (\(error.localizedDescription))", level: .warn)
             }
         }
     }
@@ -383,8 +376,7 @@ final class WebFallbackRemoteControl {
         }
     }
 
-    private func log(_ message: String, level: String = "info") {
-        diagnostics.appendLog(script: "background", level: level, message: String(message.prefix(480)))
-        Log.log(script: "background", level: level, message: message)
+    private func log(_ message: String, level: LogLevel = .info) {
+        diagnostics.log(String(message.prefix(480)), script: "background", level: level)
     }
 }

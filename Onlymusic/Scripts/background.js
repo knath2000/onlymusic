@@ -10,7 +10,7 @@
 //      system / page reacting to the app leaving and is undone by three independent paths:
 //        a) the pause event listener (immediate),
 //        b) a page-side interval started by leaveForeground() (every 250 ms),
-//        c) native resume() calls from BackgroundPlaybackKeeper (immediate, then every 250 ms).
+//        c) native resume() calls from BackgroundPlaybackKeeper (immediate, then every 150 ms).
 //      A pause after the window (e.g. from the lock screen later on) is respected.
 //   4. Returning to the app: a pause landing just before enterForeground() (the Now Playing /
 //      Dynamic Island tap pauses media as the app activates) is undone if the video was
@@ -24,7 +24,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.6.0';
+  var VERSION = '0.6.1';
 
   function post(payload) {
     try {
@@ -64,7 +64,7 @@
   // leaveForeground is the system's transition pause when it is within 1 s unconditionally,
   // or within SLOW_TRANSITION_TOLERANCE_MS and NOT caused by an in-page tap/click/key (the
   // home-indicator swipe is a system gesture and never reaches the page). Anything paused
-  // more than 1 s AFTER leaving the foreground is a user pause (Dynamic Island / Control
+  // more than 3 s AFTER leaving the foreground is a user pause (Dynamic Island / Control
   // Center / lock screen) and must stick on the first press.
   // Device log 19:42: lock/backgrounding produced system pauses at ~518 ms and ~1521 ms after
   // willResignActive (WebKit pauses again around didEnterBackground / audio interruption).
@@ -110,8 +110,8 @@
   var internalPauseAt = 0;
   var internalPauseVideo = null;
 
-  // Optional page-side hook for audio-handoff.js (feasibility spike): called on foreground
-  // transitions without changing anything if the module is absent.
+  // Optional page-side hook: called on foreground transitions, and changes nothing if the
+  // hand-over in music.js doesn't define it.
   function notifyHandoff(method, arg) {
     try {
       var handoff = window.__onlymusicHandoff;
@@ -121,9 +121,8 @@
     }
   }
 
-  // True while audio-handoff.js (spike) owns the audible playback through its shadow
-  // <audio> element. During a handoff the old video resume paths must stand down: the
-  // handoff pauses the (muted) video itself and manages the audio element.
+  // True while the native player has the sound (window.__onlymusicHandoff in music.js). The
+  // video resume paths must stand down until it gives the sound back.
   function handoffActive() {
     try {
       var handoff = window.__onlymusicHandoff;
@@ -149,7 +148,6 @@
   // this flag makes the pause-net, self-heal, native resume and return-to-foreground resume
   // respect the user's press immediately, even inside the 3 s transition window (v0.5.2).
   var userPausedInCycle = false;
-  var lastRemotePauseAt = 0;
   // True while AVAudioSession reports an interruption (call, Siri, another app). While set,
   // every resume path stands down: video.paused/currentTime are not evidence of audible
   // playback during an interruption. Native clears this when the interruption ends.
@@ -343,7 +341,6 @@
     // A call brings its own resign/active pair; a pause pressed during it must survive that.
     if (!systemInterrupted) {
       userPausedInCycle = false;
-      lastRemotePauseAt = 0;
     }
     pausedLate = false;
     lastAutoPlayAt = 0;
@@ -398,7 +395,6 @@
     if (isPlaying(currentVideo())) { systemInterrupted = false; }
     if (!systemInterrupted) {
       userPausedInCycle = false;
-      lastRemotePauseAt = 0;
     }
     pausedLate = false;
     stallLastTime = 0;
@@ -543,13 +539,12 @@
   // ===========================================================================
 
   // Lock-screen / Control Center remote commands (v0.5.2). Called by native
-  // WebFallbackRemoteControl (web fallback) or NativeAudioHandoff (exclusive handoff). They
+  // WebFallbackRemoteControl, and by music.js when native takes or returns the sound. They
   // mark an explicit user intent so the transition-pause logic never overrides a remote press.
   bg.remotePause = function () {
     var video = currentVideo();
     userPausedInCycle = true;
     lastPauseByUser = true;
-    lastRemotePauseAt = Date.now();
     stopHealTimer();
     if (!video || video.ended) {
       log('info', 'remote pause -> no active video; explicit user pause recorded');
@@ -580,7 +575,6 @@
     userPausedInCycle = false;
     systemInterrupted = false;
     lastPauseByUser = false;
-    lastRemotePauseAt = 0;
     outputLostAt = 0;
     pausedLate = false;
     if (inBackgroundCycle) { wasPlaying = true; }
@@ -660,7 +654,7 @@
 
   /**
    * Called from Swift on didEnterBackgroundNotification (immediately, then every 150 ms for
-   * about 1 s). Only undoes a pause that belongs to the foreground→background transition;
+   * about 3 s). Only undoes a pause that belongs to the foreground→background transition;
    * a later user pause is respected.
    * Returns true when a play() call was issued. Every attempt is logged for diagnostics so a
    * failed background resume can be diagnosed from the diagnostics sheet.

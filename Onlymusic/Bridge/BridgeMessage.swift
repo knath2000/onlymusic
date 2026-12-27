@@ -7,7 +7,7 @@ import Foundation
 /// older shell.
 enum BridgeMessage: Equatable {
     case scriptInstalled(script: String, version: String)
-    case log(script: String, level: String, message: String)
+    case log(script: String, level: LogLevel, message: String)
     case navigation(url: String)
     case player(PlayerEvent)
     case stats(ScriptStats)
@@ -33,7 +33,7 @@ enum BridgeMessage: Equatable {
         case "log":
             self = .log(
                 script: dictionary["script"] as? String ?? "unknown",
-                level: dictionary["level"] as? String ?? "info",
+                level: LogLevel(scriptLevel: dictionary["level"] as? String),
                 message: dictionary["message"] as? String ?? ""
             )
         case "navigation":

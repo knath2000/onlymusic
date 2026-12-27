@@ -33,15 +33,12 @@ final class BackgroundPlaybackKeeper {
     private static let clearInterruptionActiveJS = "(function(){try{return !!(window.__onlymusicBg && window.__onlymusicBg.setInterruptionActive && window.__onlymusicBg.setInterruptionActive(false));}catch(e){return false;}})()"
 
     /// Background resume cadence: one attempt immediately on `didEnterBackground`, then one
-    /// every 150 ms until the 1 s transition window in background.js has passed. Keeping this
-    /// window short means a pause from Dynamic Island / Control Center right after
-    /// backgrounding is respected on the first press.
-    /// Covers the extended 3 s transition window in background.js (system pauses can land
+    /// every 150 ms. Covers the 3 s transition window in background.js (system pauses can land
     /// ~1.5 s after willResignActive as WebKit enters the background).
     private static let resumeInterval: Duration = .milliseconds(150)
     private static let resumeAttempts = 20
 
-    /// How long the background task is held after backgrounding (independent of the 1 s resume
+    /// How long the background task is held after backgrounding (independent of the 3 s resume
     /// window). Ending the task ~1 s after backgrounding let iOS suspend the app before
     /// WebKit's background audio was established: the video stayed `paused=false` in JS (so
     /// resume attempts reported success) while audio went silent. Holding the task for the
@@ -54,7 +51,6 @@ final class BackgroundPlaybackKeeper {
     private let webViewProvider: () -> WKWebView?
     private let diagnostics: DiagnosticsStore
     /// Lock-screen / Control Center remote commands while the web `<video>` is audible.
-    /// (A future native AVPlayer owner installs its own commands and this controller stands down.)
     private let webFallbackRemote: WebFallbackRemoteControl
 
     /// True while `NativePlayback` has the sound: it has its own lock-screen controls and session
@@ -163,12 +159,7 @@ final class BackgroundPlaybackKeeper {
             let playing = await self.evaluateBool(Self.leaveForegroundJS)
             guard current == self.transition else { return }
             let session = PlaybackAudioSession.statusText()
-            Log.background.debug("willResignActive: session=\(session, privacy: .public) leaveForeground -> \(playing, privacy: .public)")
-            self.diagnostics.appendLog(
-                script: "background",
-                level: "debug",
-                message: "willResignActive session=\(session) playing=\(playing)"
-            )
+            self.log("willResignActive session=\(session) playing=\(playing)", level: .debug)
             // Lock-screen controls belong to any loaded track, playing or paused. Installing
             // them does not re-categorize or re-activate the session.
             var hasTrack = playing
@@ -204,9 +195,7 @@ final class BackgroundPlaybackKeeper {
             guard let self, current == self.transition else { return }
             _ = await self.evaluateBool(Self.enterForegroundJS)
             guard current == self.transition else { return }
-            let detail = "didBecomeActive (enterForeground, session=\(PlaybackAudioSession.statusText()))"
-            Log.background.debug("\(detail, privacy: .public)")
-            self.diagnostics.appendLog(script: "background", level: "debug", message: detail)
+            self.log("didBecomeActive (enterForeground, session=\(PlaybackAudioSession.statusText()))", level: .debug)
             self.scheduleIdleDeactivate(current)
         }
     }
@@ -230,7 +219,7 @@ final class BackgroundPlaybackKeeper {
             guard let self else { return }
             self.wentToBackground = false
             PlaybackAudioSession.deactivateIfIdle()
-            self.diagnostics.appendLog(script: "background", level: "debug", message: "idle: released audio session")
+            self.log("idle: released audio session", level: .debug)
         }
     }
 
@@ -241,12 +230,7 @@ final class BackgroundPlaybackKeeper {
         wentToBackground = true
         let hasTask = beginBackgroundTask()
         let session = PlaybackAudioSession.statusText()
-        Log.background.info("didEnterBackground: session=\(session, privacy: .public) task=\(hasTask, privacy: .public)")
-        diagnostics.appendLog(
-            script: "background",
-            level: "debug",
-            message: "entered background (session=\(session), task=\(hasTask))"
-        )
+        log("entered background (session=\(session), task=\(hasTask))", level: .debug)
 
         resumeTask?.cancel()
         resumeTask = Task { [weak self] in
@@ -264,16 +248,9 @@ final class BackgroundPlaybackKeeper {
                 // skip rather than masking an interrupted pipeline as "playing".
                 if self.interruptionActive { continue }
                 let result = await self.evaluateBoolReportingErrors(Self.resumeJS, label: "resume#\(attempt)")
-                if result.value {
-                    Log.background.debug("background resume#\(attempt) -> true")
-                    if !announcedResume {
-                        announcedResume = true
-                        self.diagnostics.appendLog(
-                            script: "background",
-                            level: "info",
-                            message: "resumed playback after backgrounding"
-                        )
-                    }
+                if result.value, !announcedResume {
+                    announcedResume = true
+                    self.log("resumed playback after backgrounding (resume#\(attempt))")
                 }
             }
             // Deliberately do NOT end the background task here: it is held until the app
@@ -292,13 +269,12 @@ final class BackgroundPlaybackKeeper {
                 return
             }
             guard let self, !Task.isCancelled else { return }
-            Log.background.info("background task time limit reached")
+            self.log("background task time limit reached")
             self.endBackgroundTask()
         }
     }
 
     private func handleWillEnterForeground() {
-        Log.background.debug("willEnterForeground")
         endBackgroundTask()
         // The session was already activated when leaving the foreground; re-activating here
         // is unnecessary and would leave it active while the user is back in the foreground.
@@ -310,16 +286,14 @@ final class BackgroundPlaybackKeeper {
         let raw = (note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt) ?? 0
         let reason = AVAudioSession.RouteChangeReason(rawValue: raw)
         let name = reason.map(String.init(describing:)) ?? String(raw)
-        let detail = "audio route change reason=\(name) (\(raw)) session=\(PlaybackAudioSession.statusText())"
-        Log.background.debug("\(detail, privacy: .public)")
-        diagnostics.appendLog(script: "background", level: "debug", message: detail)
+        log("audio route change reason=\(name) (\(raw)) session=\(PlaybackAudioSession.statusText())", level: .debug)
 
         guard reason == .oldDeviceUnavailable,
               let previous = note.userInfo?[AVAudioSessionRouteChangePreviousRouteKey] as? AVAudioSessionRouteDescription,
               previous.outputs.contains(where: { Self.personalOutputs.contains($0.portType) }) else { return }
         // The listener took the headphones out: never carry on through the speaker.
         resumeTask?.cancel()
-        diagnostics.appendLog(script: "background", level: "info", message: "output lost: pausing")
+        log("output lost: pausing")
         Task { [weak self] in _ = await self?.evaluateBool(Self.outputLostJS) }
     }
 
@@ -328,9 +302,7 @@ final class BackgroundPlaybackKeeper {
     ]
 
     private func handleMediaServicesReset() {
-        let detail = "audio media services reset; session before=\(PlaybackAudioSession.statusText())"
-        Log.background.info("\(detail, privacy: .public)")
-        diagnostics.appendLog(script: "background", level: "info", message: detail)
+        log("audio media services reset; session before=\(PlaybackAudioSession.statusText())")
         // The old activation is gone. Re-apply the category; activate only if music was on.
         PlaybackAudioSession.reapplyCategory()
         Task { [weak self] in
@@ -356,8 +328,7 @@ final class BackgroundPlaybackKeeper {
         }
         // WebKit taking the sound back from native interrupts the app's session, with no end.
         if type == .began, !otherAudio, Date().timeIntervalSince(nativeReleasedAt()) < 2 {
-            diagnostics.appendLog(script: "background", level: "info",
-                                  message: "audio interruption ignored: the page took the sound back from native")
+            log("audio interruption ignored: the page took the sound back from native")
             return
         }
 
@@ -366,12 +337,7 @@ final class BackgroundPlaybackKeeper {
             let reasonRaw = (info[AVAudioSessionInterruptionReasonKey] as? NSNumber)?.uintValue
             let reasonText = reasonRaw.map(String.init) ?? "none"
             interruptionActive = true
-            Log.background.info("audio interruption began; reason=\(reasonText, privacy: .public) category=\(category, privacy: .public) mode=\(mode, privacy: .public) otherAudio=\(otherAudio, privacy: .public)")
-            diagnostics.appendLog(
-                script: "background",
-                level: "info",
-                message: "audio interruption began (reason=\(reasonText) category=\(category) mode=\(mode) otherAudio=\(otherAudio))"
-            )
+            log("audio interruption began (reason=\(reasonText) category=\(category) mode=\(mode) otherAudio=\(otherAudio))")
             idleTask?.cancel()
             let previous = interruptionTask
             interruptionTask = Task { [weak self] in
@@ -380,25 +346,14 @@ final class BackgroundPlaybackKeeper {
                 // One call: stands the resume paths down and returns whether to resume later.
                 let playing = await self.evaluateBool(Self.setInterruptionActiveJS)
                 self.wasPlayingAtInterruption = playing
-                self.diagnostics.appendLog(
-                    script: "background",
-                    level: "info",
-                    message: "interruption began: wasPlaying=\(playing ? 1 : 0)"
-                )
-                Log.background.debug("was playing at interruption: \(playing, privacy: .public)")
+                self.log("interruption began: wasPlaying=\(playing ? 1 : 0)")
             }
 
         case .ended:
             let rawOptions = info[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
             let options = AVAudioSession.InterruptionOptions(rawValue: rawOptions)
             let shouldResume = options.contains(.shouldResume)
-            Log.background.info("audio interruption ended; shouldResume=\(shouldResume, privacy: .public) rawOptions=\(rawOptions, privacy: .public) category=\(category, privacy: .public) mode=\(mode, privacy: .public)")
-            diagnostics.appendLog(
-                script: "background",
-                level: "info",
-                message: "audio interruption ended; shouldResume=\(shouldResume) rawOptions=\(rawOptions) category=\(category) mode=\(mode)"
-            )
-
+            log("audio interruption ended; shouldResume=\(shouldResume) rawOptions=\(rawOptions) category=\(category) mode=\(mode)")
             interruptionActive = false
             let previous = interruptionTask
             interruptionTask = Task { [weak self] in
@@ -413,14 +368,7 @@ final class BackgroundPlaybackKeeper {
                 PlaybackAudioSession.activate()
                 guard resume else { return }
                 let resumed = await self.evaluateBool(Self.resumeAfterInterruptionJS)
-                Log.background.debug("interruption resume -> \(resumed, privacy: .public)")
-                if resumed {
-                    self.diagnostics.appendLog(
-                        script: "background",
-                        level: "info",
-                        message: "resumed after audio interruption"
-                    )
-                }
+                self.log(resumed ? "resumed after audio interruption" : "not resumed after audio interruption")
             }
 
         @unknown default:
@@ -436,8 +384,7 @@ final class BackgroundPlaybackKeeper {
         backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "Onlymusic.KeepPlaying") { [weak self] in
             // Called on the main thread. The task must be ended before this returns.
             MainActor.assumeIsolated {
-                Log.background.info("background task expired")
-                self?.diagnostics.appendLog(script: "background", level: "warn", message: "background task expired")
+                self?.log("background task expired", level: .warn)
                 self?.endBackgroundTask()
             }
         }
@@ -472,17 +419,14 @@ final class BackgroundPlaybackKeeper {
         } catch {
             let message = error.localizedDescription
             if let label {
-                Log.background.error("\(label, privacy: .public) evaluate failed: \(message, privacy: .public)")
                 let attempt = Int(label.dropFirst("resume#".count)) ?? 0
-                if attempt <= 3 {
-                    diagnostics.appendLog(
-                        script: "background",
-                        level: "warn",
-                        message: "\(label) JS evaluate failed: \(message)"
-                    )
-                }
+                if attempt <= 3 { log("\(label) JS evaluate failed: \(message)", level: .warn) }
             }
             return (false, message)
         }
+    }
+
+    private func log(_ message: String, level: LogLevel = .info) {
+        diagnostics.log(message, script: "background", level: level)
     }
 }
