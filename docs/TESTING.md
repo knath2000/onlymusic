@@ -110,6 +110,22 @@ Record pass/fail and the diagnostics snapshot (`Copy diagnostics`) for any failu
 - **Not reported yet:** Siri, a long locked run, cellular, and the native checks N1.4–N1.6 (next and
   track end, headphones and calls during native playback, more songs, next day).
 
+### 2026-12-27 — pass 6 (build 7: controls during native playback)
+
+- **Change:** the page's player bar shows and controls native; the page is muted meanwhile; music v0.6.0.
+- **Verification:** `scripts/test-scripts.sh` and `scripts/build.sh` pass.
+- **Simulator** (iOS 27.3, signed out, real streams of audio-only songs), all pass:
+  - full and mini player: pause button and moving bar after the start, pause and play, page stays paused;
+  - tap and drag on the full player's bar, playing and paused: native follows, no jump back;
+  - lock screen: native's title, artwork and position; no `audio session restored`, no interruption;
+  - return to web (playing and paused), next in the page, track end, forced failure: page unmuted, and
+    at native's position where the track stays the same.
+- **Found and fixed here:** the mini player's progress line stayed put (the page has two
+  `ytmusic-player-bar`); muting at the hand-over left the lock screen empty (USERSCRIPTS §3.5).
+- **Not tested:** Control Center and lock-screen buttons (the simulator doesn't draw them), next and
+  track end while locked, headphones, calls. Music videos don't play in this simulator (no decoder).
+- **iPhone checks are open:** N1.7–N1.10 in §5.2.
+
 ---
 
 ## 1. Install, page load, sign-in (Phase 1 — installed and in use; record rows)
@@ -117,7 +133,7 @@ Record pass/fail and the diagnostics snapshot (`Copy diagnostics`) for any failu
 | # | Step | Expected |
 | --- | --- | --- |
 | 1.1 | Open Onlymusic from home screen | Loads `music.youtube.com` dark, header below the status bar, no white flash. |
-| 1.2 | Three-finger double tap | Diagnostics sheet opens. Scripts `adblock` v0.5.0, `background` v0.6.1, `music` v0.5.0, `ui-cleanup` v0.1.0 all green; content rules `active (8 rules)`. |
+| 1.2 | Three-finger double tap | Diagnostics sheet opens. Scripts `adblock` v0.5.0, `background` v0.6.1, `music` v0.6.0, `ui-cleanup` v0.1.0 all green; content rules `active (8 rules)`. |
 | 1.3 | Scroll home | No “Open in app” / “Get the app” banner; no YTM promo mealbar/background promo. Normal album/playlist cards remain. |
 | 1.4 | Tap Sign in, complete Google login | Google account sheet/flow completes inside the app; returns to YouTube Music signed in. |
 | 1.5 | Open Library / a playlist / search | Pages render and navigate inside the same web view; back gesture works. |
@@ -220,6 +236,10 @@ N1.4–N1.6 are still open.
 | N1.3 | Lock during native playback; pause, play, seek | No gap. Buttons work at once; time and artwork are right within about 10 s |
 | N1.4 | Next on the lock screen; let a track end while locked | The web player continues with the next track |
 | N1.5 | Remove headphones; take a call | Paused and stays paused; resumes after the call |
+| N1.7 | Start natively during a song | Pause button within about a second; bar and time move. Diagnostics: `Player bar: connected` |
+| N1.8 | Pause and play in the full and the mini player; tap and drag the bar, playing and paused | Native follows; the bar doesn't jump back; paused stays paused; owner stays `native` |
+| N1.9 | Open Control Center, then lock | Native's position and a pause button; pause, play and seek work; no `audio session restored` in the log |
+| N1.10 | Lock for a minute, unlock; then return to web, next, track end | The page shows native's position; the web player is audible afterwards |
 | N1.6 | 5 different tracks, 2 on cellular, 2 the next day | Note any `result=bot` |
 
 ### 5.3 Later milestones

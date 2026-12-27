@@ -131,7 +131,7 @@ page load.
 
 ---
 
-## 3. `music.js` v0.5.0
+## 3. `music.js` v0.6.0
 
 - **Injection:** document start, top frame only. Only acts on `music.youtube.com`; elsewhere it
   only announces itself.
@@ -210,13 +210,27 @@ makes `background.js` stand down while native has the sound.
 | `yieldToNative(videoId)` | Pauses the page; returns JSON `{ time, artwork }`, `'wait'` while the page is loading, or `''` (other track, ad, already native) |
 | `resumeFromNative(videoId, time, playing)` | Ends native mode; seeks unless `time` is null, then plays or stays paused. Another track is left alone |
 | `skipFromNative(forward)` | Ends native mode and goes to the next or previous track |
-| `setNativePlaying(playing)` | Keeps `isPlaying()` right |
+| `updateNative(playing, time)` | Native's state, once a second on screen and on every change. True if the page's player bar shows it |
 
 While native is active, the page's media-button handlers (`navigator.mediaSession`) are replaced by
 ones that post `nativeCommand`, and restored after. If the page starts playing, it posts
 `pagePlaying`; where it handed over (its own play button) it first pauses itself again, and native gets
 the press. WebKit can ignore that pause, so it is repeated until the page stays paused; after 2 s
 without success `pagePlaying` is posted with `untouched: false` and the page gets the sound back.
+
+**Player bar.** The page is paused, so its own bar would show a play button and an old position. For
+`ytmusic-player-controls` (full player) and every `ytmusic-player-bar` (the mini player, and a hidden
+one inside the full player), `updateNative`
+dispatches `SET_IS_PLAYING` and calls the component's `onVideoProgress(time)`, which leaves the slider
+alone during a drag. `playVideo`, `pauseVideo` and `seekTo` on the player object those components use
+are replaced by ones that post `nativeCommand` with `bar: true`; for another track, and for our own
+calls, they reach the page. The originals are restored before the page gets the sound back. Found on
+the live mobile site on 2026-12-27; diagnostics shows "Player bar: not connected" if this changes.
+
+**Muting.** While native is active the page's media element is muted, because WebKit doesn't offer
+muted media to Now Playing. Its earlier state is restored on every way back. It is muted only once
+native has played for 0.8 s: iOS chooses the next lock-screen entry when WebKit's ends and doesn't look
+again, so muting at the hand-over left the lock screen empty.
 
 ### 3.6 Failure modes
 

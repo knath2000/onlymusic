@@ -228,7 +228,8 @@ returned a stream without ads or a bot check. One track says little about reliab
 - The web player keeps playing until the stream is ready, then yields. It takes over again at
   native's position on failure and on "Return to web player"; at the end of the track and on
   next/previous it changes track itself. Picking another track or position in the page also ends
-  native. The page's play button controls native, but the page looks paused meanwhile.
+  native. Since build 7 the page's player bar shows native's state and controls it, including seeking
+  (USERSCRIPTS §3.5).
 - Taking the sound from the page can send it a play/pause command nobody pressed (seen on the
   iPhone within a second of each start, not in the simulator). `PlayIntent` ignores those: through
   the page, in the first 2 s and during interruptions. The log shows each command and its use.
@@ -266,6 +267,14 @@ tested with a local test tone in place of the stream: start, page button, lock, 
 on the lock screen, track end while locked and both forced failures passed. On the iPhone the user
 reported that a real track plays natively on build 6 (2026-12-26); no log was captured. Cellular and
 N1.4–N1.6 in TESTING.md are still open.
+
+Build 7 (2026-12-27): on build 6 the user reported that after starting native mid-song the media
+controls showed a play button and a progress bar that didn't move. The page's bar was drawn from the
+paused page, and dragging it moved only that page. The bar is now connected to native, and the page is
+muted meanwhile so that WebKit gives up its lock-screen entry. Muting could make WebKit change the
+app's audio category, so native checks it every second and logs `audio session restored`.
+In the simulator the lock screen went to native 1.1 s after the start, against 15 s without muting, and
+the audio category never changed. Not yet tested on the iPhone (TESTING §5.2, N1.7–N1.10).
 
 Not covered: gapless, preloading, history and Premium quality. The audio segments carry no visible
 trimming information, so N2 must measure whether gaps are inaudible.

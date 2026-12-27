@@ -74,7 +74,7 @@ Scripts are plain `.js` files in `Onlymusic/Scripts/`, copied into the bundle as
 | --- | --- | --- | --- | --- |
 | 1 | `adblock.js` v0.5.0 | document start | all | Hook `fetch`/XHR/`JSON.parse`/`ytInitialPlayerResponse`/`ytInitialData`; prune ad keys from player/feed/next responses; dismiss enforcement and still-watching prompts; report prune counters. Host-gated to `youtube.com` (includes `music.youtube.com`). |
 | 2 | `background.js` v0.6.1 | document start | all | Visibility spoof, swallowed lifecycle events, 3 s transition window, pause net, stall watchdog, audio-interruption gating; exposes `window.__onlymusicBg` (top YouTube frame only). Forked from Onlyu with namespace rename only. |
-| 3 | `music.js` v0.5.0 | document start | top frame only | YTM glue: player transport on `window.__onlymusic` (playerApi first, video/DOM fallback), `remoteNext`/`remotePrevious`, affirmative-click for “Are you there?”/still-listening prompts, `_lact` heartbeat every 60 s, throttled player state diagnostics. Only acts on `music.youtube.com`. |
+| 3 | `music.js` v0.6.0 | document start | top frame only | YTM glue: player transport on `window.__onlymusic` (playerApi first, video/DOM fallback), `remoteNext`/`remotePrevious`, affirmative-click for “Are you there?”/still-listening prompts, `_lact` heartbeat every 60 s, throttled player state diagnostics. Only acts on `music.youtube.com`. |
 | 4 | `ui-cleanup.js` v0.1.0 | document end | all | CSS-hide YTM promo/upsell/install renderers and leftover ad containers; hide short CTA links/buttons by whole-label match (“Open in app”, “Get YouTube Music Premium”); force `<html dark>`. Only acts on `music.youtube.com`. |
 
 Rules for every module:
@@ -197,6 +197,8 @@ Later milestones are designed in [NATIVE_AUDIO.md](NATIVE_AUDIO.md). Rules that 
 - **Page cooperation**: `yieldToNative` / `resumeFromNative` / `skipFromNative` in `music.js`.
   `background.js` stands down while `window.__onlymusicHandoff.active()` is true. WebKit can ignore a
   pause, so one request to pause is never assumed to have worked.
+- **The page's player bar** shows and controls native (USERSCRIPTS §3.5). It relies on YouTube Music's
+  internals, so native never depends on it: if it can't be connected, only the bar is wrong.
 - **Browse stays web**: the page decides what plays. On any failure the web player takes over.
 
 ## 9. Data that survives app updates
