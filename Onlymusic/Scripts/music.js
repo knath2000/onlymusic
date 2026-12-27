@@ -15,7 +15,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.4.2';
+  var VERSION = '0.5.0';
   var SCRIPT = 'music';
 
   function post(payload) {
@@ -210,16 +210,110 @@
     return clickFirst(PREVIOUS_SELECTORS);
   };
 
+  /** Tells background.js that the user wants the coming track to play. */
+  function noteSkip() {
+    try {
+      var bg = window.__onlymusicBg;
+      if (bg && typeof bg.remoteSkip === 'function') { bg.remoteSkip(); }
+    } catch (e) { /* the skip itself still works */ }
+  }
+
   // Lock-screen remote next/previous (WebFallbackRemoteControl -> here).
   api.remoteNext = function () {
+    noteSkip();
     var ok = api.next();
     if (ok) { log('info', 'remote next'); }
     return ok;
   };
   api.remotePrevious = function () {
+    noteSkip();
     var ok = api.previous();
     if (ok) { log('info', 'remote previous'); }
     return ok;
+  };
+
+  api.currentTime = function () { return state().currentTime; };
+
+  function mediaMetadata() {
+    try { return (navigator.mediaSession && navigator.mediaSession.metadata) || null; } catch (e) { return null; }
+  }
+
+  /** Address of the largest artwork, or ''. */
+  function artworkURL() {
+    try {
+      var list = mediaMetadata().artwork;
+      return String(list[list.length - 1].src || '');
+    } catch (e) { return ''; }
+  }
+
+  function textIn(root, selector) {
+    try {
+      var el = root && root.querySelector(selector);
+      return el ? (el.textContent || '').trim() : '';
+    } catch (e) { return ''; }
+  }
+
+  /**
+   * JSON with everything the lock screen and the between-tracks guard need. Title and artist come
+   * from the page's media session, then playerApi, then the player bar, then `document.title`.
+   */
+  api.nowPlaying = function () {
+    var p = playerApi();
+    var v = currentVideo();
+    var s = state();
+    var meta = mediaMetadata() || {};
+    var out = {
+      videoId: s.videoId,
+      title: String(meta.title || s.title),
+      artist: String(meta.artist || s.artist),
+      artwork: artworkURL(),
+      duration: Math.max(0, s.duration),
+      elapsed: v && isFinite(v.currentTime) ? Number(v.currentTime) : 0,
+      rate: s.rate > 0 ? s.rate : 1,
+      playing: !!(v && !v.paused && !v.ended),
+      buffering: !!(v && v.readyState < 3),
+      ended: !!(v && v.ended),
+      endOfQueue: false,
+      // background.js says background audio is meant to be running.
+      intent: false
+    };
+    if (p) {
+      try {
+        // Not `s.currentTime`: at a track change it falls back to the old track's position.
+        var time = Number(p.getCurrentTime());
+        if (isFinite(time)) { out.elapsed = time; }
+      } catch (e) {}
+      try {
+        var playerState = Number(p.getPlayerState());
+        if (playerState === 1) { out.playing = true; }
+        if (playerState === 2 || playerState === 0) { out.playing = false; }
+        if (playerState === 3) { out.buffering = true; }
+        if (playerState === 0) { out.ended = true; }
+      } catch (e) {}
+    }
+    out.elapsed = Math.max(0, out.elapsed);
+    try {
+      if (!out.title || !out.artist) {
+        var bar = document.querySelector('ytmusic-player-bar, ytmusic-player');
+        out.title = out.title || textIn(bar, '.title, .song-title, [slot="title"], .content-info-wrapper .title');
+        out.artist = out.artist || textIn(bar, '.subtitle, .byline, .artist, [slot="byline"], .content-info-wrapper .subtitle');
+      }
+    } catch (e) {}
+    if (!out.title) { out.title = String(document.title || '').replace(/\s*-\s*YouTube Music\s*$/, ''); }
+    try {
+      var queue = document.querySelectorAll('ytmusic-player-queue-item');
+      out.endOfQueue = queue.length > 0 && queue[queue.length - 1].hasAttribute('selected');
+    } catch (e) {}
+    try { out.intent = !!window.__onlymusicBg.shouldBePlaying(); } catch (e) {}
+    return JSON.stringify(out);
+  };
+
+  /** After a page crash: false until the track is loaded again, then puts it back. */
+  api.restore = function (videoId, time, playing) {
+    if (!videoId || state().videoId !== videoId) { return false; }
+    api.seek(Math.max(0, Number(time) || 0));
+    if (playing) { api.play(); } else { api.pause(); }
+    return true;
   };
 
   // ===========================================================================
@@ -266,6 +360,13 @@
       log('warn', 'stream probe failed: ' + ((e && e.name) || 'error'));
       return '';
     }
+  };
+
+  /** JSON `{ page, title, artist }` of the loaded track (`page` as in streamProbe), or ''. */
+  api.loadedTrack = function () {
+    var probe = api.streamProbe();
+    var s = state();
+    return probe && s.videoId ? JSON.stringify({ page: JSON.parse(probe), title: s.title, artist: s.artist }) : '';
   };
 
   // ===========================================================================
@@ -317,13 +418,6 @@
     native.active = false;
     native.playing = false;
     routeCommands(false);
-  }
-
-  function artworkURL() {
-    try {
-      var list = navigator.mediaSession.metadata.artwork;
-      return String(list[list.length - 1].src || '');
-    } catch (e) { return ''; }
   }
 
   function adShowing() {
@@ -378,8 +472,6 @@
   /** Native is done and another track is wanted. */
   api.skipFromNative = function (forward) {
     endNative();
-    var bg = window.__onlymusicBg;
-    if (bg && typeof bg.remoteSkip === 'function') { bg.remoteSkip(); }
     return forward ? api.remoteNext() : api.remotePrevious();
   };
 

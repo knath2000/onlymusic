@@ -1,0 +1,107 @@
+import Foundation
+
+/// One call to a function an injected script put on `window` (docs/USERSCRIPTS.md §2 and §3).
+/// Arguments are encoded, so any text is safe to pass. No UIKit or WebKit, so
+/// `scripts/tests/swift-checks` runs it on the Mac.
+struct PageCall: Equatable {
+    enum Script: String {
+        case background = "__onlymusicBg"
+        case music = "__onlymusic"
+    }
+
+    enum Argument: Equatable {
+        case text(String)
+        /// Becomes `null` if it isn't finite.
+        case number(Double)
+        case flag(Bool)
+        case null
+
+        fileprivate var source: String {
+            switch self {
+            case let .text(text):
+                guard let data = try? JSONEncoder().encode(text) else { return "null" }
+                return String(decoding: data, as: UTF8.self)
+            case let .number(number): return number.isFinite ? String(number) : "null"
+            case let .flag(flag): return flag ? "true" : "false"
+            case .null: return "null"
+            }
+        }
+    }
+
+    let script: Script
+    let function: String
+    let arguments: [Argument]
+
+    private init(_ script: Script, _ function: String, _ arguments: Argument...) {
+        self.script = script
+        self.function = function
+        self.arguments = arguments
+    }
+
+    /// `null` if the script or the function is missing, or if it throws. Never `undefined`.
+    var source: String {
+        let list = arguments.map(\.source).joined(separator: ",")
+        return "(function(){try{var o=window.\(script.rawValue);if(!o||!o.\(function))return null;" +
+            "var r=o.\(function)(\(list));return r===undefined?null:r;}catch(e){return null;}})()"
+    }
+}
+
+// MARK: background.js
+
+extension PageCall {
+    static let leaveForeground = PageCall(.background, "leaveForeground")
+    static let enterForeground = PageCall(.background, "enterForeground")
+    static let resume = PageCall(.background, "resume")
+    static let isPlaying = PageCall(.background, "isPlaying")
+    static let hasTrack = PageCall(.background, "hasTrack")
+    static let shouldBePlaying = PageCall(.background, "shouldBePlaying")
+    static let outputLost = PageCall(.background, "outputLost")
+    static let resumeAfterInterruption = PageCall(.background, "resumeAfterInterruption")
+    static let remotePlay = PageCall(.background, "remotePlay")
+    static let remotePause = PageCall(.background, "remotePause")
+    static let remoteToggle = PageCall(.background, "remoteToggle")
+
+    /// Beginning one answers whether playback should come back afterwards.
+    static func setInterruptionActive(_ active: Bool) -> PageCall {
+        PageCall(.background, "setInterruptionActive", .flag(active))
+    }
+
+    static func remoteSeek(_ seconds: Double) -> PageCall {
+        PageCall(.background, "remoteSeek", .number(max(0, seconds)))
+    }
+}
+
+// MARK: music.js
+
+extension PageCall {
+    static let pause = PageCall(.music, "pause")
+    static let currentTime = PageCall(.music, "currentTime")
+    static let next = PageCall(.music, "remoteNext")
+    static let previous = PageCall(.music, "remotePrevious")
+    /// JSON for `WebNowPlaying`.
+    static let nowPlaying = PageCall(.music, "nowPlaying")
+    /// JSON for `LoadedTrack`.
+    static let loadedTrack = PageCall(.music, "loadedTrack")
+
+    static func restore(videoId: String, time: Double, playing: Bool) -> PageCall {
+        PageCall(.music, "restore", .text(videoId), .number(max(0, time)), .flag(playing))
+    }
+
+    /// JSON `{ time, artwork }`, "wait", or "" if the page can't hand over.
+    static func yieldToNative(videoId: String) -> PageCall {
+        PageCall(.music, "yieldToNative", .text(videoId))
+    }
+
+    static func setNativePlaying(_ playing: Bool) -> PageCall {
+        PageCall(.music, "setNativePlaying", .flag(playing))
+    }
+
+    /// Without a `time` the page keeps its own position.
+    static func resumeFromNative(videoId: String, time: Double?, playing: Bool) -> PageCall {
+        PageCall(.music, "resumeFromNative", .text(videoId), time.map(Argument.number) ?? .null, .flag(playing))
+    }
+
+    static func skipFromNative(forward: Bool) -> PageCall {
+        PageCall(.music, "skipFromNative", .flag(forward))
+    }
+}

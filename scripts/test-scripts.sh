@@ -23,8 +23,9 @@ fi
 if command -v swiftc >/dev/null 2>&1; then
   probe_dir="$(mktemp -d)"
   trap 'rm -rf "$probe_dir"' EXIT
-  (swiftc Onlymusic/Playback/StreamProbe.swift Onlymusic/Playback/NativeButton.swift scripts/tests/stream-probe/main.swift \
-    -o "$probe_dir/stream-probe" && "$probe_dir/stream-probe") &
+  (swiftc Onlymusic/Playback/StreamProbe.swift Onlymusic/Playback/NativeButton.swift \
+    Onlymusic/Web/PageCall.swift scripts/tests/swift-checks/*.swift \
+    -o "$probe_dir/swift-checks" && "$probe_dir/swift-checks") &
   pids+=($!)
 else
   echo "swiftc not found; skipping the Swift checks" >&2

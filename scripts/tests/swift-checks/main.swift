@@ -1,10 +1,10 @@
-// Mac checks for Onlymusic/Playback/StreamProbe.swift, run by scripts/test-scripts.sh.
-// With `--live <videoId>` it sends the real request instead (never part of the test run).
+// Mac checks of the Swift files without UIKit or WebKit, run by scripts/test-scripts.sh.
+// With `--live <videoId>` it sends the real stream request instead (never part of the test run).
 import Foundation
 
 func expect(_ condition: Bool, _ label: String) {
     guard condition else {
-        print("stream-probe: FAILED \(label)")
+        print("swift-checks: FAILED \(label)")
         exit(1)
     }
 }
@@ -75,4 +75,6 @@ expect(StreamProbe.family("fe80::1%en0") == "v6", "v6")
 expect(StreamProbe.family("::ffff:192.168.1.2") == "v4", "v4 written as v6")
 expect(StreamProbe.family(nil) == "unknown", "no address")
 
-print("stream-probe: all checks passed")
+checkPageCalls()
+
+print("swift-checks: all checks passed")

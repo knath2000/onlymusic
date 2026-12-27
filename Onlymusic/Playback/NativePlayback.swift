@@ -1,7 +1,6 @@
 import AVFoundation
 import MediaPlayer
 import UIKit
-import WebKit
 
 /// Plays one track through AVPlayer when asked to from the diagnostics sheet (docs/NATIVE_AUDIO.md,
 /// N1). The web player stays the default: it keeps playing until the native stream is ready, and
@@ -29,7 +28,7 @@ final class NativePlayback {
     /// Called after the web player got the sound back.
     var onRelease: (() -> Void)?
 
-    private let webView: WKWebView
+    private let page: PagePlayer
     private let diagnostics: DiagnosticsStore
     private var state = State.idle { didSet { showState() } }
     /// Bumped whenever a start or a track is over; async work from an older one stops.
@@ -69,8 +68,8 @@ final class NativePlayback {
         previous: { [weak self] in self?.command("previoustrack", from: .app) }
     ))
 
-    init(webView: WKWebView, diagnostics: DiagnosticsStore) {
-        self.webView = webView
+    init(page: PagePlayer, diagnostics: DiagnosticsStore) {
+        self.page = page
         self.diagnostics = diagnostics
         observers.append(NotificationCenter.default.addObserver(
             forName: UIApplication.willResignActiveNotification, object: nil, queue: .main
@@ -94,20 +93,20 @@ final class NativePlayback {
 
     // MARK: Start
 
-    /// `page` is the loaded track. One stream request, no retries.
-    func start(page: StreamProbe.Page, title: String, artist: String, vpn: Bool) async {
+    /// One stream request, no retries.
+    func start(_ track: LoadedTrack, vpn: Bool) async {
         guard state == .idle else { return }
         serial += 1
         let serial = serial
         state = .loading
         diagnostics.nativeNote = nil
-        videoId = page.videoId
-        self.title = title
-        self.artist = artist
+        videoId = track.page.videoId
+        title = track.title
+        artist = track.artist
         let started = Date()
 
-        let (app, address) = await StreamProbe.fetch(videoId: page.videoId)
-        diagnostics.addStreamProbe(.init(title: title, vpn: vpn, page: page, app: app))
+        let (app, address) = await StreamProbe.fetch(videoId: videoId)
+        diagnostics.addStreamProbe(.init(title: track.title, vpn: vpn, page: track.page, app: app))
         guard serial == self.serial else { return }
         if forces("start") { return cancelLoading("Forced for testing.") }
         guard app.outcome == .ok else { return cancelLoading("YouTube refused the stream (\(app.outcome.rawValue)).") }
@@ -128,7 +127,7 @@ final class NativePlayback {
             return cancelLoading("The stream couldn't be opened: \(Self.describe(item.error))")
         }
         // Load the part that will be needed, then ask for the exact position.
-        let near = await pageNumber("window.__onlymusic.getState().currentTime") ?? 0
+        let near = await page.number(.currentTime) ?? 0
         await player.seek(to: Self.time(near), toleranceBefore: .zero, toleranceAfter: .zero)
         guard serial == self.serial else { return }
         await takeOver(player: player, item: item, serial: serial, started: started)
@@ -139,7 +138,7 @@ final class NativePlayback {
         var text = ""
         let asked = Date()
         while true {
-            text = await page("window.__onlymusic.yieldToNative('\(videoId)')") as? String ?? ""
+            text = await page.text(.yieldToNative(videoId: videoId)) ?? ""
             guard text == "wait", serial == self.serial else { break }
             if Date().timeIntervalSince(asked) > Self.settleLimit {
                 return cancelLoading("The page was still loading the track.")
@@ -325,17 +324,17 @@ final class NativePlayback {
     }
 
     private func returnToPage(_ way: Return, time: Double?, playing: Bool) {
-        let call: String
+        let call: PageCall
         switch way {
         case .resume:
-            call = "resumeFromNative('\(videoId)',\(time.map { String($0) } ?? "null"),\(playing))"
+            call = .resumeFromNative(videoId: videoId, time: time, playing: playing)
         case .pagePosition:
-            call = "resumeFromNative('\(videoId)',null,\(playing))"
+            call = .resumeFromNative(videoId: videoId, time: nil, playing: playing)
         case let .skip(forward):
-            call = "skipFromNative(\(forward))"
+            call = .skipFromNative(forward: forward)
         }
         Task { [weak self] in
-            let ok = await self?.page("window.__onlymusic.\(call)") as? Bool ?? false
+            let ok = await self?.page.ask(call) ?? false
             self?.log("web player resumed ok=\(ok ? 1 : 0)", level: ok ? .info : .warn)
             self?.releasedAt = Date()
             self?.onRelease?()
@@ -407,7 +406,7 @@ final class NativePlayback {
         guard state == .active, let player else { return }
         if player.timeControlStatus == .paused { pausedAt = Date() }
         let playing = isPlaying
-        Task { _ = await page("window.__onlymusic.setNativePlaying(\(playing))") }
+        Task { await page.ask(.setNativePlaying(playing)) }
         publish()
     }
 
@@ -549,14 +548,6 @@ final class NativePlayback {
         #else
         return false
         #endif
-    }
-
-    private func page(_ call: String) async -> Any? {
-        try? await webView.evaluateJavaScript("(function(){try{return \(call);}catch(e){return null;}})()")
-    }
-
-    private func pageNumber(_ call: String) async -> Double? {
-        (await page(call) as? NSNumber)?.doubleValue
     }
 
     private func log(_ message: String, level: LogLevel = .info) {

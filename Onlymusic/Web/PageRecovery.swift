@@ -11,14 +11,16 @@ final class PageRecovery {
     }
 
     private weak var webView: WKWebView?
+    private let page: PagePlayer
     private let diagnostics: DiagnosticsStore
     private let onRestored: () -> Void
     private var last: Playback?
     private var pending: Playback?
     private var task: Task<Void, Never>?
 
-    init(webView: WKWebView, diagnostics: DiagnosticsStore, onRestored: @escaping () -> Void) {
+    init(webView: WKWebView, page: PagePlayer, diagnostics: DiagnosticsStore, onRestored: @escaping () -> Void) {
         self.webView = webView
+        self.page = page
         self.diagnostics = diagnostics
         self.onRestored = onRestored
     }
@@ -55,15 +57,11 @@ final class PageRecovery {
     }
 
     private func restore(_ playback: Playback) async {
-        // Only ids made of URL-safe characters are spliced into the script.
-        guard playback.videoId.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") })
-        else { return }
-        let seek = "(function(){try{var m=window.__onlymusic;if(!m||m.getState().videoId!=='\(playback.videoId)')return false;" +
-            "m.seek(\(max(0, playback.time)));\(playback.playing ? "m.play()" : "m.pause()");return true;}catch(e){return false;}})()"
+        let call = PageCall.restore(videoId: playback.videoId, time: playback.time, playing: playback.playing)
         var restored = false
         for _ in 0..<30 {
             do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
-            if await evaluate(seek) {
+            if await page.ask(call) {
                 restored = true
                 break
             }
@@ -73,16 +71,10 @@ final class PageRecovery {
         do { try await Task.sleep(for: .seconds(2)) } catch { return }
         if !playback.playing {
             // The reloaded page may autoplay after the first pause.
-            _ = await evaluate("(function(){try{return !!window.__onlymusic.pause();}catch(e){return false;}})()")
-        } else if await evaluate("(function(){try{return !window.__onlymusicBg.isPlaying();}catch(e){return false;}})()") {
+            await page.ask(.pause)
+        } else if await !page.ask(.isPlaying) {
             // Blocked (e.g. background autoplay): show paused rather than falsely playing.
-            _ = await evaluate("(function(){try{return !!window.__onlymusicBg.remotePause();}catch(e){return false;}})()")
+            await page.ask(.remotePause)
         }
-    }
-
-    private func evaluate(_ script: String) async -> Bool {
-        guard let webView else { return false }
-        let value = try? await webView.evaluateJavaScript(script)
-        return (value as? NSNumber)?.boolValue ?? false
     }
 }

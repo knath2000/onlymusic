@@ -101,7 +101,7 @@ Object.defineProperty(globalThis, 'navigator', {
 const code = fs.readFileSync(process.argv[2], 'utf8');
 vm.runInThisContext(code, { filename: 'music.js' });
 
-assert.ok(messages.some((m) => m.type === 'scriptInstalled' && m.script === 'music' && m.version === '0.4.2'), 'scriptInstalled posted');
+assert.ok(messages.some((m) => m.type === 'scriptInstalled' && m.script === 'music' && m.version === '0.5.0'), 'scriptInstalled posted');
 const api = window.__onlymusic;
 assert.ok(api, 'api global set');
 assert.equal(api.hasPlayerApi(), true, 'playerApi found');
@@ -122,6 +122,41 @@ assert.equal(api.remoteNext(), true);
 assert.equal(calls.nextVideo, 1);
 assert.equal(api.remotePrevious(), true);
 assert.equal(calls.previousVideo, 1);
+
+// What the lock screen shows.
+const nowPlaying = () => JSON.parse(api.nowPlaying());
+let now = nowPlaying();
+assert.deepEqual(now, { videoId: 'abc12345678', title: 'Test Song', artist: 'Test Artist', artwork: '', duration: 180,
+  elapsed: 42.5, rate: 1, playing: true, buffering: false, ended: false, endOfQueue: false, intent: false });
+window.navigator.mediaSession.metadata = { title: 'Page title', artist: 'Page artist', artwork: [{ src: 'small' }, { src: 'large' }] };
+window.__onlymusicBg = { shouldBePlaying: () => true };
+now = nowPlaying();
+assert.deepEqual([now.title, now.artist, now.artwork, now.intent], ['Page title', 'Page artist', 'large', true], "the page's metadata comes first");
+delete window.navigator.mediaSession.metadata;
+delete window.__onlymusicBg;
+const savedApi = { ...playerApi };
+for (const [code, expected] of [[0, [false, false, true]], [2, [false, false, false]], [3, [true, true, false]], [-1, [true, false, false]]]) {
+  playerApi.getPlayerState = () => code;
+  now = nowPlaying();
+  assert.deepEqual([now.playing, now.buffering, now.ended], expected, 'player state ' + code);
+}
+playerApi.getCurrentTime = () => 0;
+assert.equal(nowPlaying().elapsed, 0, "a new track doesn't show the old position");
+playerApi.getVideoData = () => ({});
+document.title = 'Fallback - YouTube Music';
+assert.equal(nowPlaying().title, 'Fallback', 'document title last');
+Object.assign(playerApi, savedApi);
+assert.equal(api.currentTime(), 42.5);
+
+// Page crash recovery.
+assert.equal(api.restore('another1234', 5, true), false, 'not loaded yet');
+assert.equal(calls.seekTo, 12.5);
+const playsBefore = calls.playVideo;
+const pausesBefore = calls.pauseVideo;
+assert.equal(api.restore('abc12345678', 20, true), true);
+assert.deepEqual([calls.seekTo, calls.playVideo, calls.pauseVideo], [20, playsBefore + 1, pausesBefore]);
+assert.equal(api.restore('abc12345678', 21, false), true);
+assert.deepEqual([calls.seekTo, calls.playVideo, calls.pauseVideo], [21, playsBefore + 1, pausesBefore + 1]);
 
 // streamProbe describes the page's audio streams without giving away any address.
 const SECRET = 'https://r1.googlevideo.com/secret';
@@ -150,6 +185,18 @@ assert.deepEqual([found.audioFormats, found.direct, found.ciphered, found.hls, f
 
 assert.equal(probe({ videoDetails: { videoId: 'previous123' } }).matches, false, 'stale response');
 assert.equal(probe(null).matches, false, 'no response yet');
+const loaded = JSON.parse(api.loadedTrack());
+assert.deepEqual([loaded.page.videoId, loaded.title, loaded.artist], ['abc12345678', 'Test Song', 'Test Artist']);
+playerApi.getVideoData = () => ({});
+assert.equal(api.loadedTrack(), '', 'nothing loaded');
+Object.assign(playerApi, savedApi);
+
+// Next and previous tell background.js that playback is wanted.
+let skips = 0;
+window.__onlymusicBg = { remoteSkip() { skips += 1; } };
+api.remoteNext();
+api.remotePrevious();
+assert.equal(skips, 2);
 
 // Hand-over to the native player and back.
 const handoff = window.__onlymusicHandoff;

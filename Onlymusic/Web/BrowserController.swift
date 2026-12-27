@@ -37,6 +37,7 @@ final class BrowserController: NSObject {
 
     let rootView = BrowserRootView()
     let webView: WKWebView
+    private let page: PagePlayer
 
     /// Set by `BrowserModel`: presents the hidden diagnostics sheet.
     var onHiddenDiagnosticsGesture: (() -> Void)?
@@ -58,20 +59,21 @@ final class BrowserController: NSObject {
         let configuration = WebViewConfigurationBuilder.makeConfiguration(scriptLoader: scriptLoader)
         let webView = WKWebView(frame: .zero, configuration: configuration)
         self.webView = webView
+        page = PagePlayer(webView: webView)
         super.init()
 
         // Keeps web audio alive in the background and owns the lock-screen controls.
         backgroundKeeper = BackgroundPlaybackKeeper(
-            webViewProvider: { [weak self] in self?.webView },
+            page: page,
             diagnostics: diagnostics
         )
 
-        native = NativePlayback(webView: webView, diagnostics: diagnostics)
+        native = NativePlayback(page: page, diagnostics: diagnostics)
         native.onRelease = { [weak self] in self?.backgroundKeeper.nativeDidRelease() }
         backgroundKeeper.nativeReleasedAt = { [weak self] in self?.native.releasedAt ?? .distantPast }
         backgroundKeeper.nativeOwnsPlayback = { [weak self] in self?.native.ownsPlayback ?? false }
 
-        recovery = PageRecovery(webView: webView, diagnostics: diagnostics) { [weak self] in
+        recovery = PageRecovery(webView: webView, page: page, diagnostics: diagnostics) { [weak self] in
             self?.backgroundKeeper.pageDidRestore()
         }
 
@@ -149,14 +151,8 @@ final class BrowserController: NSObject {
 
     private var usesVPN: Bool { pathMonitor.currentPath.usesInterfaceType(.other) }
 
-    private func loadedTrack() async -> (page: StreamProbe.Page, title: String, artist: String)? {
-        let script = "(function(){try{var m=window.__onlymusic,s=m.getState();return JSON.stringify({probe:m.streamProbe(),title:s.title,artist:s.artist});}catch(e){return '';}})()"
-        struct Answer: Decodable { let probe: String; let title: String; let artist: String }
-        guard let text = try? await webView.evaluateJavaScript(script) as? String,
-              let answer = try? JSONDecoder().decode(Answer.self, from: Data(text.utf8)),
-              let page = try? JSONDecoder().decode(StreamProbe.Page.self, from: Data(answer.probe.utf8)),
-              page.videoId.range(of: "^[A-Za-z0-9_-]+$", options: .regularExpression) != nil else { return nil }
-        return (page, answer.title, answer.artist)
+    private func loadedTrack() async -> LoadedTrack? {
+        await page.decode(LoadedTrack.self, from: .loadedTrack)
     }
 
     // MARK: Native playback (docs/NATIVE_AUDIO.md, N1)
@@ -172,7 +168,7 @@ final class BrowserController: NSObject {
                 diagnostics.nativeNote = "No track is loaded. Play one first."
                 return
             }
-            await native.start(page: track.page, title: track.title, artist: track.artist, vpn: usesVPN)
+            await native.start(track, vpn: usesVPN)
         }
     }
 

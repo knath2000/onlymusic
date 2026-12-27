@@ -1,6 +1,5 @@
 import MediaPlayer
 import UIKit
-import WebKit
 
 /// Lock-screen / Control Center remote commands for web playback.
 ///
@@ -19,65 +18,16 @@ import WebKit
 /// sound it installs its own controls instead.
 @MainActor
 final class WebFallbackRemoteControl {
-    private static let pauseJS = "(function(){try{return !!(window.__onlymusicBg && window.__onlymusicBg.remotePause && window.__onlymusicBg.remotePause());}catch(e){return false;}})()"
-    private static let playJS = "(function(){try{return !!(window.__onlymusicBg && window.__onlymusicBg.remotePlay && window.__onlymusicBg.remotePlay());}catch(e){return false;}})()"
-    private static let toggleJS = "(function(){try{return !!(window.__onlymusicBg && window.__onlymusicBg.remoteToggle && window.__onlymusicBg.remoteToggle());}catch(e){return false;}})()"
-    private static let nextJS = "(function(){try{window.__onlymusicBg&&window.__onlymusicBg.remoteSkip&&window.__onlymusicBg.remoteSkip();return !!(window.__onlymusic && window.__onlymusic.remoteNext && window.__onlymusic.remoteNext());}catch(e){return false;}})()"
-    private static let previousJS = "(function(){try{window.__onlymusicBg&&window.__onlymusicBg.remoteSkip&&window.__onlymusicBg.remoteSkip();return !!(window.__onlymusic && window.__onlymusic.remotePrevious && window.__onlymusic.remotePrevious());}catch(e){return false;}})()"
-
-    /// Reads title/artist/artwork and the playback clock. Prefers YouTube Music's `playerApi`
-    /// (`ytmusic-player.playerApi`, falling back to `#movie_player`), then the player bar DOM,
-    /// then `document.title` and `navigator.mediaSession.metadata`.
-    private static let nowPlayingJS = """
-    (function(){try{
-      var api=null;
-      try{var el=document.querySelector('ytmusic-player');if(el&&el.playerApi)api=el.playerApi;}catch(e){}
-      if(!api){try{var mp=document.querySelector('#movie_player');if(mp&&typeof mp.getCurrentTime==='function')api=mp;}catch(e){}}
-      var v=document.querySelector('video.html5-main-video')||document.querySelector('video');
-      var ms=(navigator.mediaSession&&navigator.mediaSession.metadata)||null;
-      var title=(ms&&ms.title)||'';
-      var artist=(ms&&ms.artist)||'';
-      var artwork='';
-      try{if(ms&&ms.artwork&&ms.artwork.length){artwork=ms.artwork[ms.artwork.length-1].src||'';}}catch(e){}
-      var duration=(v&&isFinite(v.duration))?Number(v.duration):0;
-      var elapsed=(v&&isFinite(v.currentTime))?Number(v.currentTime):0;
-      var playing=!!(v&&!v.paused&&!v.ended);
-      var rate=(v&&isFinite(v.playbackRate))?Number(v.playbackRate):1;
-      if(api){
-        try{var d=api.getVideoData&&api.getVideoData();if(d){if(!title)title=d.title||'';if(!artist)artist=d.author||'';}}catch(e){}
-        try{if(typeof api.getDuration==='function'){var dd=Number(api.getDuration());if(isFinite(dd)&&dd>0)duration=dd;}}catch(e){}
-        try{if(typeof api.getCurrentTime==='function'){var ct=Number(api.getCurrentTime());if(isFinite(ct))elapsed=ct;}}catch(e){}
-        try{if(typeof api.getPlayerState==='function'){var ps=Number(api.getPlayerState());if(ps===1)playing=true;else if(ps===2||ps===0)playing=false;}}catch(e){}
-      }
-      if(!title||!artist){
-        var bar=document.querySelector('ytmusic-player-bar, ytmusic-player');
-        if(bar){try{
-          if(!title){var te=bar.querySelector('.title, .song-title, [slot="title"], .content-info-wrapper .title');if(te)title=(te.textContent||'').trim();}
-          if(!artist){var ae=bar.querySelector('.subtitle, .byline, .artist, [slot="byline"], .content-info-wrapper .subtitle');if(ae)artist=(ae.textContent||'').trim();}
-        }catch(e){}}
-      }
-      var videoId='',buffering=!!(v&&v.readyState<3),ended=!!(v&&v.ended),endOfQueue=false,intent=false;
-      if(api){
-        try{var vd=api.getVideoData&&api.getVideoData();if(vd)videoId=vd.video_id||vd.videoId||'';}catch(e){}
-        try{var st=Number(api.getPlayerState&&api.getPlayerState());if(st===3)buffering=true;if(st===0)ended=true;}catch(e){}
-      }
-      try{var q=document.querySelectorAll('ytmusic-player-queue-item');endOfQueue=q.length>0&&q[q.length-1].hasAttribute('selected');}catch(e){}
-      try{var bg=window.__onlymusicBg;intent=!!(bg&&bg.shouldBePlaying&&bg.shouldBePlaying());}catch(e){}
-      if(!title){title=(document.title||'').replace(/\\s*-\\s*YouTube Music\\s*$/,'');}
-      return JSON.stringify({title:String(title),artist:String(artist),artwork:String(artwork),duration:duration,elapsed:elapsed,playing:playing,rate:rate,videoId:String(videoId),buffering:buffering,ended:ended,endOfQueue:endOfQueue,intent:intent});
-    }catch(e){return '';}})()
-    """
-
-    private let webViewProvider: () -> WKWebView?
+    private let page: PagePlayer
     private let diagnostics: DiagnosticsStore
 
     private lazy var targets = RemoteCommandTargets(.init(
-        play: { [weak self] in self?.handleRemotePlay() },
-        pause: { [weak self] in self?.handleRemotePause() },
-        toggle: { [weak self] in self?.handleRemoteToggle() },
-        seek: { [weak self] in self?.handleRemoteSeek(to: $0) },
-        next: { [weak self] in self?.handleRemoteNext() },
-        previous: { [weak self] in self?.handleRemotePrevious() }
+        play: { [weak self] in self?.send(.remotePlay, label: "play") },
+        pause: { [weak self] in self?.send(.remotePause, label: "pause") },
+        toggle: { [weak self] in self?.send(.remoteToggle, label: "toggle") },
+        seek: { [weak self] in self?.send(.remoteSeek($0), label: "seek(\(String(format: "%.1f", $0)))") },
+        next: { [weak self] in self?.send(.next, label: "next") },
+        previous: { [weak self] in self?.send(.previous, label: "previous") }
     ))
     private var refreshTask: Task<Void, Never>?
     private var active = false
@@ -98,16 +48,16 @@ final class WebFallbackRemoteControl {
 
     /// Keeps the app alive across a slow track change while locked.
     private lazy var trackGuard = TrackAdvanceGuard(
-        play: { [weak self] in self?.evaluateRemote(Self.playJS, label: "guard play") },
-        next: { [weak self] in self?.evaluateRemote(Self.nextJS, label: "guard next") },
+        play: { [weak self] in self?.send(.remotePlay, label: "guard play") },
+        next: { [weak self] in self?.send(.next, label: "guard next") },
         log: { [weak self] in self?.log($0) }
     )
 
     init(
-        webViewProvider: @escaping () -> WKWebView?,
+        page: PagePlayer,
         diagnostics: DiagnosticsStore
     ) {
-        self.webViewProvider = webViewProvider
+        self.page = page
         self.diagnostics = diagnostics
     }
 
@@ -174,59 +124,9 @@ final class WebFallbackRemoteControl {
 
     // MARK: Now Playing info from the web player
 
-    private struct NowPlayingSnapshot {
-        let title: String
-        let artist: String
-        let artworkURL: String
-        let duration: Double
-        let elapsed: Double
-        let rate: Double
-        let playing: Bool
-        let videoId: String
-        let buffering: Bool
-        let ended: Bool
-        let endOfQueue: Bool
-        /// background.js says background audio is meant to be running.
-        let intent: Bool
-    }
-
-    private func queryNowPlaying() async -> NowPlayingSnapshot? {
-        guard let webView = webViewProvider() else { return nil }
-        do {
-            let value = try await webView.evaluateJavaScript(Self.nowPlayingJS)
-            guard let json = value as? String, let data = json.data(using: .utf8),
-                  let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
-                return nil
-            }
-            let title = obj["title"] as? String ?? ""
-            let artist = obj["artist"] as? String ?? ""
-            let artworkURL = obj["artwork"] as? String ?? ""
-            let duration = (obj["duration"] as? NSNumber)?.doubleValue ?? 0
-            let elapsed = (obj["elapsed"] as? NSNumber)?.doubleValue ?? 0
-            let rate = (obj["rate"] as? NSNumber)?.doubleValue ?? 1
-            let playing = (obj["playing"] as? NSNumber)?.boolValue ?? (obj["playing"] as? Bool ?? false)
-            return NowPlayingSnapshot(
-                title: title,
-                artist: artist,
-                artworkURL: artworkURL,
-                duration: duration.isFinite ? max(0, duration) : 0,
-                elapsed: elapsed.isFinite ? max(0, elapsed) : 0,
-                rate: rate.isFinite && rate > 0 ? rate : 1,
-                playing: playing,
-                videoId: obj["videoId"] as? String ?? "",
-                buffering: (obj["buffering"] as? NSNumber)?.boolValue ?? false,
-                ended: (obj["ended"] as? NSNumber)?.boolValue ?? false,
-                endOfQueue: (obj["endOfQueue"] as? NSNumber)?.boolValue ?? false,
-                intent: (obj["intent"] as? NSNumber)?.boolValue ?? false
-            )
-        } catch {
-            return nil
-        }
-    }
-
     private func publishNowPlayingNow() async {
         guard active else { return }
-        guard let snap = await queryNowPlaying() else { return }
+        guard let snap = await page.decode(WebNowPlaying.self, from: .nowPlaying) else { return }
         guard active else { return }
 
         pollInterval = .seconds(snap.playing || snap.intent ? 1 : 5)
@@ -241,7 +141,7 @@ final class WebFallbackRemoteControl {
         trackKey = track
         let safetyDue = now.timeIntervalSince(safetyCheckAt) >= 10
         if trackChanged || safetyDue { refreshTargets() }
-        updateArtwork(track: track, url: snap.artworkURL, now: now)
+        updateArtwork(track: track, url: snap.artwork, now: now)
 
         let rate = snap.playing ? snap.rate : 0
         let signature = "\(track)|\(snap.title)|\(snap.artist)|\(snap.playing)|\(snap.rate)|" +
@@ -339,37 +239,19 @@ final class WebFallbackRemoteControl {
 
     // MARK: Remote command handlers
 
-    private func handleRemotePlay() { evaluateRemote(Self.playJS, label: "play") }
-    private func handleRemotePause() { evaluateRemote(Self.pauseJS, label: "pause") }
-    private func handleRemoteToggle() { evaluateRemote(Self.toggleJS, label: "toggle") }
-    private func handleRemoteNext() { evaluateRemote(Self.nextJS, label: "next") }
-    private func handleRemotePrevious() { evaluateRemote(Self.previousJS, label: "previous") }
-
-    private func handleRemoteSeek(to position: Double) {
-        let t = position.isFinite ? max(0, position) : 0
-        let js = "(function(){try{return !!(window.__onlymusicBg && window.__onlymusicBg.remoteSeek && window.__onlymusicBg.remoteSeek(\(t)));}catch(e){return false;}})()"
-        evaluateRemote(js, label: "seek(\(String(format: "%.1f", t)))")
-    }
-
-    private func evaluateRemote(_ script: String, label: String) {
+    private func send(_ call: PageCall, label: String) {
         guard active else { return }
         log("remote-control: \(label) received (web fallback)")
         Task { [weak self] in
             guard let self else { return }
-            guard let webView = self.webViewProvider() else {
-                self.log("remote-control: \(label) failed (no web view)")
-                return
-            }
             do {
-                let value = try await webView.evaluateJavaScript(script)
-                let handled = (value as? NSNumber)?.boolValue ?? (value as? Bool ?? false)
+                let handled = try await self.page.run(call)
                 self.log("remote-control: \(label) -> \(handled ? "handled" : "not handled")")
-                if handled {
-                    // Give the page a moment to update its media element, then refresh Now Playing.
-                    try? await Task.sleep(for: .milliseconds(150))
-                    // Publish again and pick up the new poll rate.
-                    if self.active { self.startRefresh() }
-                }
+                guard handled else { return }
+                // Give the page a moment to update its media element, then publish again and pick
+                // up the new poll rate.
+                try? await Task.sleep(for: .milliseconds(150))
+                if self.active { self.startRefresh() }
             } catch {
                 self.log("remote-control: \(label) JS failed: \(error.localizedDescription)")
             }
