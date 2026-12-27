@@ -1,5 +1,4 @@
 import AVFoundation
-import MediaPlayer
 import UIKit
 
 /// Plays one track through AVPlayer when asked to from the diagnostics sheet (docs/NATIVE_AUDIO.md,
@@ -37,10 +36,11 @@ final class NativePlayback {
     private var videoId = ""
     private var title = ""
     private var artist = ""
-    private var artwork: MPMediaItemArtwork?
     private var player: AVPlayer?
 
-    private var observers: [NSObjectProtocol] = []
+    private let appObservers = NotificationObservers()
+    /// For the track being played.
+    private var trackObservers: NotificationObservers?
     private var statusObservation: NSKeyValueObservation?
     private var controlObservation: NSKeyValueObservation?
     private var tickTask: Task<Void, Never>?
@@ -57,35 +57,27 @@ final class NativePlayback {
     private var tookSoundAt = Date.distantPast
     /// When the page last got the sound back; WebKit then interrupts the app's own session.
     private(set) var releasedAt = Date.distantPast
-    private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
+    private let awake = BackgroundTaskHold("Onlymusic.Native")
 
-    private lazy var remote = RemoteCommandTargets(.init(
+    private lazy var lockScreen = LockScreenControls(.init(
         play: { [weak self] in self?.command("play", from: .app) },
         pause: { [weak self] in self?.command("pause", from: .app) },
         toggle: { [weak self] in self?.command("toggle", from: .app) },
         seek: { [weak self] in self?.command("seekto", time: $0, from: .app) },
         next: { [weak self] in self?.command("nexttrack", from: .app) },
         previous: { [weak self] in self?.command("previoustrack", from: .app) }
-    ))
+    ), log: { [weak self] in self?.log($0, level: $1) })
 
     init(page: PagePlayer, diagnostics: DiagnosticsStore) {
         self.page = page
         self.diagnostics = diagnostics
-        observers.append(NotificationCenter.default.addObserver(
-            forName: UIApplication.willResignActiveNotification, object: nil, queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated {
-                // Taking over while the app is being left would touch the session during the lock.
-                guard let self else { return }
-                if self.state == .loading { self.cancelLoading("The app was left before the stream was ready.") }
-                self.contestedUntil = Date().addingTimeInterval(8)
-                self.reclaimControls()
-            }
-        })
-    }
-
-    deinit {
-        observers.forEach(NotificationCenter.default.removeObserver)
+        appObservers.add(UIApplication.willResignActiveNotification) { [weak self] _ in
+            // Taking over while the app is being left would touch the session during the lock.
+            guard let self else { return }
+            if self.state == .loading { self.cancelLoading("The app was left before the stream was ready.") }
+            self.contestedUntil = Date().addingTimeInterval(8)
+            self.reclaimControls()
+        }
     }
 
     /// True while native owns the sound, playing or paused.
@@ -160,7 +152,7 @@ final class NativePlayback {
         wantsPlaying = true
         interruptionActive = false
         tookSoundAt = Date()
-        remote.install()
+        lockScreen.install()
         contestedUntil = Date().addingTimeInterval(4)
         player.play()
         player.seek(to: Self.time(handover.time), toleranceBefore: .zero, toleranceAfter: .zero) { _ in }
@@ -168,7 +160,7 @@ final class NativePlayback {
         startTicking(serial: serial)
         log("started at \(Self.text(handover.time))s after \(Int(Date().timeIntervalSince(started) * 1000)) ms " +
             "session=\(PlaybackAudioSession.statusText())")
-        loadArtwork(handover.artwork, serial: serial)
+        lockScreen.setArtwork(handover.artwork, track: videoId)
         if forces("play") {
             Task { [weak self] in
                 try? await Task.sleep(for: .seconds(8))
@@ -189,7 +181,7 @@ final class NativePlayback {
     /// WebKit registers for the media buttons too, and the last one to register gets them.
     private func reclaimControls() {
         guard state == .active else { return }
-        remote.refresh()
+        lockScreen.reassertButtons()
         publish()
     }
 
@@ -318,7 +310,7 @@ final class NativePlayback {
         let playing = playing ?? isPlaying
         log("back to web (\(reason)) at \(Self.text(time))s playing=\(playing ? 1 : 0)")
         // The app must stay awake until the web player is audible.
-        if UIApplication.shared.applicationState != .active { holdAwake(releaseAfter: 10) }
+        if UIApplication.shared.applicationState != .active { awake.begin(limit: 10) }
         tearDown()
         returnToPage(way, time: time, playing: playing)
     }
@@ -347,20 +339,15 @@ final class NativePlayback {
         tickTask = nil
         statusObservation = nil
         controlObservation = nil
-        // The first observer belongs to this object, the rest to the track.
-        observers.dropFirst().forEach(NotificationCenter.default.removeObserver)
-        observers.removeLast(observers.count - 1)
+        trackObservers = nil
         player?.pause()
         player?.replaceCurrentItem(with: nil)
         player = nil
-        artwork = nil
         resumeAfterInterruption = false
         interruptionActive = false
         wantsPlaying = false
         releasedAt = Date()
-        remote.remove()
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
-        MPNowPlayingInfoCenter.default().playbackState = .stopped
+        lockScreen.remove()
         state = .idle
     }
 
@@ -380,12 +367,13 @@ final class NativePlayback {
                 if let self, serial == self.serial { self.controlChanged() }
             }
         }
-        func add(_ name: Notification.Name, _ object: Any?, _ action: @escaping @MainActor (NativePlayback, Notification) -> Void) {
-            observers.append(NotificationCenter.default.addObserver(forName: name, object: object, queue: .main) { [weak self] note in
-                MainActor.assumeIsolated {
-                    if let self { action(self, note) }
-                }
-            })
+        let observers = NotificationObservers()
+        trackObservers = observers
+        func add(_ name: Notification.Name, _ object: Any?,
+                 _ action: @escaping @MainActor @Sendable (NativePlayback, Notification) -> Void) {
+            observers.add(name, object: object) { [weak self] note in
+                if let self { action(self, note) }
+            }
         }
         add(.AVPlayerItemDidPlayToEndTime, item) { native, _ in native.finish("track ended", .skip(forward: true)) }
         add(.AVPlayerItemFailedToPlayToEndTime, item) { native, note in
@@ -465,13 +453,13 @@ final class NativePlayback {
                 let position = self.position
                 if !self.isPlaying || abs(position - lastPosition) > 0.05 {
                     movedAt = Date()
-                    self.releaseAwake()
+                    self.awake.end()
                 } else if Date().timeIntervalSince(movedAt) >= Self.stuckLimit {
                     self.fail("The stream didn't move for \(Int(Self.stuckLimit)) seconds.")
                     return
                 } else {
                     // Silent while locked, iOS could suspend the app before the web takes over.
-                    self.holdAwake(releaseAfter: nil)
+                    self.awake.begin()
                 }
                 lastPosition = position
                 count += 1
@@ -483,52 +471,14 @@ final class NativePlayback {
         }
     }
 
-    private func holdAwake(releaseAfter seconds: Double?) {
-        if backgroundTask == .invalid {
-            backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "Onlymusic.Native") { [weak self] in
-                MainActor.assumeIsolated { self?.releaseAwake() }
-            }
-        }
-        guard let seconds else { return }
-        let held = backgroundTask
-        Task { [weak self] in
-            try? await Task.sleep(for: .seconds(seconds))
-            if let self, self.backgroundTask == held { self.releaseAwake() }
-        }
-    }
-
-    private func releaseAwake() {
-        guard backgroundTask != .invalid else { return }
-        let task = backgroundTask
-        backgroundTask = .invalid
-        UIApplication.shared.endBackgroundTask(task)
-    }
-
     // MARK: Now Playing
 
     private func publish() {
         guard state == .active, let player else { return }
-        var info: [String: Any] = [
-            MPMediaItemPropertyTitle: title.isEmpty ? "Onlymusic" : title,
-            MPMediaItemPropertyPlaybackDuration: duration,
-            MPNowPlayingInfoPropertyElapsedPlaybackTime: position,
-            MPNowPlayingInfoPropertyPlaybackRate: player.timeControlStatus == .playing ? 1.0 : 0.0,
-            MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0
-        ]
-        if !artist.isEmpty { info[MPMediaItemPropertyArtist] = artist }
-        if let artwork { info[MPMediaItemPropertyArtwork] = artwork }
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
-        MPNowPlayingInfoCenter.default().playbackState = isPlaying ? .playing : .paused
-    }
-
-    private func loadArtwork(_ address: String, serial: Int) {
-        guard let url = URL(string: address), url.scheme == "https" else { return }
-        Task { [weak self] in
-            guard let (data, _) = try? await URLSession.shared.data(from: url), let image = UIImage(data: data),
-                  let self, serial == self.serial else { return }
-            self.artwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
-            self.publish()
-        }
+        lockScreen.publish(.init(
+            track: videoId, title: title, artist: artist, duration: duration, elapsed: position,
+            rate: player.timeControlStatus == .playing ? 1 : 0, isPlaying: isPlaying
+        ))
     }
 
     // MARK: Helpers

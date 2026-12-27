@@ -1,4 +1,4 @@
-import UIKit
+import Foundation
 
 /// Covers the gap between tracks while locked. When a track is about to end or is buffering it
 /// holds a short background task until audio advances again. If nothing moves for 5 s it calls
@@ -24,7 +24,7 @@ final class TrackAdvanceGuard {
     private let next: () -> Void
     private let log: (String) -> Void
 
-    private var task: UIBackgroundTaskIdentifier = .invalid
+    private let awake = BackgroundTaskHold("Onlymusic.NextTrack")
     private var last: State?
     private var stuckSince: Date?
     private var stage = 0
@@ -39,7 +39,7 @@ final class TrackAdvanceGuard {
         stuckSince = nil
         stage = 0
         last = nil
-        end()
+        awake.end()
     }
 
     func update(_ state: State) {
@@ -56,14 +56,14 @@ final class TrackAdvanceGuard {
             stuckSince = nil
             stage = 0
             if state.duration > 0, state.duration - state.elapsed < Self.nearEndSeconds {
-                begin()
+                awake.begin()
             } else {
-                end()
+                awake.end()
             }
             return
         }
         guard stage < 3 else { return }
-        begin()
+        awake.begin()
         let since = stuckSince ?? Date()
         stuckSince = since
         guard Date().timeIntervalSince(since) >= Self.stuckSeconds else { return }
@@ -80,21 +80,7 @@ final class TrackAdvanceGuard {
             next()
         default:
             log("track guard: still stuck, giving up")
-            end()
+            awake.end()
         }
-    }
-
-    private func begin() {
-        guard task == .invalid else { return }
-        task = UIApplication.shared.beginBackgroundTask(withName: "Onlymusic.NextTrack") { [weak self] in
-            MainActor.assumeIsolated { self?.end() }
-        }
-    }
-
-    private func end() {
-        guard task != .invalid else { return }
-        let ending = task
-        task = .invalid
-        UIApplication.shared.endBackgroundTask(ending)
     }
 }

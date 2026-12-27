@@ -34,7 +34,7 @@ final class BackgroundPlaybackKeeper {
     /// whole ~30 s the system grants gives background audio time to take over; after that the
     /// `audio` background mode keeps the app running while media plays. The task is ended as
     /// soon as the app returns to the foreground, or by the expiration handler.
-    private static let backgroundTaskTimeLimitSeconds = 28
+    private static let backgroundTaskTimeLimitSeconds = 28.0
 
     private let page: PagePlayer
     private let diagnostics: DiagnosticsStore
@@ -47,10 +47,15 @@ final class BackgroundPlaybackKeeper {
     /// When native last gave the sound back to the page.
     var nativeReleasedAt: () -> Date = { .distantPast }
 
-    private var observers: [NSObjectProtocol] = []
-    private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
+    private let observers = NotificationObservers()
+    private lazy var awake = BackgroundTaskHold("Onlymusic.KeepPlaying") { [weak self] ending in
+        self?.resumeTask?.cancel()
+        switch ending {
+        case .expired: self?.log("background task expired", level: .warn)
+        case .limitReached: self?.log("background task time limit reached")
+        }
+    }
     private var resumeTask: Task<Void, Never>?
-    private var taskExpiryTask: Task<Void, Never>?
     private var wasPlayingAtInterruption = false
     /// Native mirror of AVAudioSession interruption state; blocks background resume kicks
     /// while a call/Siri/other audio owns the session.
@@ -72,61 +77,16 @@ final class BackgroundPlaybackKeeper {
             diagnostics: diagnostics
         )
 
-        let center = NotificationCenter.default
-        observers.append(center.addObserver(
-            forName: UIApplication.willResignActiveNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.handleWillResignActive() }
-        })
-        observers.append(center.addObserver(
-            forName: UIApplication.didBecomeActiveNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.handleDidBecomeActive() }
-        })
-        observers.append(center.addObserver(
-            forName: UIApplication.didEnterBackgroundNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.handleDidEnterBackground() }
-        })
-        observers.append(center.addObserver(
-            forName: UIApplication.willEnterForegroundNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.handleWillEnterForeground() }
-        })
-        observers.append(center.addObserver(
-            forName: AVAudioSession.interruptionNotification,
-            object: AVAudioSession.sharedInstance(),
-            queue: .main
-        ) { [weak self] note in
-            MainActor.assumeIsolated { self?.handleInterruption(note) }
-        })
-        observers.append(center.addObserver(
-            forName: AVAudioSession.routeChangeNotification,
-            object: AVAudioSession.sharedInstance(),
-            queue: .main
-        ) { [weak self] note in
-            MainActor.assumeIsolated { self?.handleRouteChange(note) }
-        })
-        observers.append(center.addObserver(
-            forName: AVAudioSession.mediaServicesWereResetNotification,
-            object: AVAudioSession.sharedInstance(),
-            queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.handleMediaServicesReset() }
-        })
-    }
-
-    deinit {
-        for observer in observers {
-            NotificationCenter.default.removeObserver(observer)
+        observers.add(UIApplication.willResignActiveNotification) { [weak self] _ in self?.handleWillResignActive() }
+        observers.add(UIApplication.didBecomeActiveNotification) { [weak self] _ in self?.handleDidBecomeActive() }
+        observers.add(UIApplication.didEnterBackgroundNotification) { [weak self] _ in self?.handleDidEnterBackground() }
+        // The session was already active when leaving, so there is nothing else to do here.
+        observers.add(UIApplication.willEnterForegroundNotification) { [weak self] _ in self?.stopHolding() }
+        let session = AVAudioSession.sharedInstance()
+        observers.add(AVAudioSession.interruptionNotification, object: session) { [weak self] in self?.handleInterruption($0) }
+        observers.add(AVAudioSession.routeChangeNotification, object: session) { [weak self] in self?.handleRouteChange($0) }
+        observers.add(AVAudioSession.mediaServicesWereResetNotification, object: session) { [weak self] _ in
+            self?.handleMediaServicesReset()
         }
     }
 
@@ -174,7 +134,7 @@ final class BackgroundPlaybackKeeper {
     private func handleDidBecomeActive() {
         transition += 1
         let current = transition
-        endBackgroundTask()
+        stopHolding()
         interruptionActive = false
         // Drop remote targets and clear Now Playing, but never deactivate or re-categorize the
         // session while WebKit may still be playing.
@@ -216,7 +176,9 @@ final class BackgroundPlaybackKeeper {
         // untouched, and re-calling setActive() during the background transition can fail or
         // race WebKit's takeover. The session stays active because media is playing.
         wentToBackground = true
-        let hasTask = beginBackgroundTask()
+        // The limit is a safety net just short of the system's own, in case willEnterForeground
+        // never arrives.
+        let hasTask = awake.begin(limit: Self.backgroundTaskTimeLimitSeconds)
         let session = PlaybackAudioSession.statusText()
         log("entered background (session=\(session), task=\(hasTask))", level: .debug)
 
@@ -250,27 +212,12 @@ final class BackgroundPlaybackKeeper {
             // returns (willEnterForeground) or the system expires it (~30 s), so WebKit has
             // time to hand audio over to background playback before the app can be suspended.
         }
-
-        // Safety net: end the background task shortly before the system's own limit if the app
-        // somehow never receives willEnterForeground. The system's expiration handler also
-        // ends it.
-        taskExpiryTask?.cancel()
-        taskExpiryTask = Task { [weak self] in
-            do {
-                try await Task.sleep(for: .seconds(Self.backgroundTaskTimeLimitSeconds))
-            } catch {
-                return
-            }
-            guard let self, !Task.isCancelled else { return }
-            self.log("background task time limit reached")
-            self.endBackgroundTask()
-        }
     }
 
-    private func handleWillEnterForeground() {
-        endBackgroundTask()
-        // The session was already activated when leaving the foreground; re-activating here
-        // is unnecessary and would leave it active while the user is back in the foreground.
+    private func stopHolding() {
+        resumeTask?.cancel()
+        resumeTask = nil
+        awake.end()
     }
 
     // MARK: Audio-session interruptions / route changes
@@ -370,32 +317,6 @@ final class BackgroundPlaybackKeeper {
         @unknown default:
             break
         }
-    }
-
-    // MARK: Background task
-
-    @discardableResult
-    private func beginBackgroundTask() -> Bool {
-        guard backgroundTask == .invalid else { return false }
-        backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "Onlymusic.KeepPlaying") { [weak self] in
-            // Called on the main thread. The task must be ended before this returns.
-            MainActor.assumeIsolated {
-                self?.log("background task expired", level: .warn)
-                self?.endBackgroundTask()
-            }
-        }
-        return backgroundTask != .invalid
-    }
-
-    private func endBackgroundTask() {
-        resumeTask?.cancel()
-        resumeTask = nil
-        taskExpiryTask?.cancel()
-        taskExpiryTask = nil
-        guard backgroundTask != .invalid else { return }
-        let task = backgroundTask
-        backgroundTask = .invalid
-        UIApplication.shared.endBackgroundTask(task)
     }
 
     private func log(_ message: String, level: LogLevel = .info) {
