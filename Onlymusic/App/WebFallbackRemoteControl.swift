@@ -35,11 +35,8 @@ final class WebFallbackRemoteControl {
     private var pollInterval: Duration = .seconds(1)
 
     /// Keeps the app alive across a slow track change while locked.
-    private lazy var trackGuard = TrackAdvanceGuard(
-        play: { [weak self] in self?.send(.remotePlay, label: "guard play") },
-        next: { [weak self] in self?.send(.next, label: "guard next") },
-        log: { [weak self] in self?.log($0) }
-    )
+    private var trackGuard = TrackAdvanceGuard()
+    private let awake = BackgroundTaskHold("Onlymusic.NextTrack")
 
     init(
         page: PagePlayer,
@@ -73,7 +70,8 @@ final class WebFallbackRemoteControl {
         refreshTask?.cancel()
         refreshTask = nil
         lockScreen.remove()
-        trackGuard.reset()
+        trackGuard = TrackAdvanceGuard()
+        awake.end()
         trackKey = nil
         log("remote-control: removed")
     }
@@ -106,10 +104,7 @@ final class WebFallbackRemoteControl {
         guard active else { return }
 
         pollInterval = .seconds(snap.playing || snap.intent ? 1 : 5)
-        trackGuard.update(.init(
-            intent: snap.intent, playing: snap.playing, buffering: snap.buffering, ended: snap.ended,
-            endOfQueue: snap.endOfQueue, videoId: snap.videoId, elapsed: snap.elapsed, duration: snap.duration
-        ))
+        guardTrackChange(snap)
 
         let track = snap.videoId.isEmpty ? "\(snap.title)|\(snap.artist)" : snap.videoId
         let safetyDue = Date().timeIntervalSince(safetyCheckAt) >= 10
@@ -124,6 +119,21 @@ final class WebFallbackRemoteControl {
             rate: snap.playing ? snap.rate : 0, defaultRate: snap.rate, isPlaying: snap.playing
         )
         if safetyDue { lockScreen.publish(info) } else { lockScreen.update(info) }
+    }
+
+    private func guardTrackChange(_ snap: WebNowPlaying) {
+        let decision = trackGuard.update(snap, at: Date())
+        if decision.stayAwake { awake.begin() } else { awake.end() }
+        switch decision.action {
+        case .none: break
+        case .play:
+            log("track guard: stuck, play()")
+            send(.remotePlay, label: "guard play")
+        case .next:
+            log("track guard: stuck, next()")
+            send(.next, label: "guard next")
+        case .giveUp: log("track guard: still stuck, giving up")
+        }
     }
 
     // MARK: Remote command handlers

@@ -105,3 +105,29 @@ extension PageCall {
         PageCall(.music, "skipFromNative", .flag(forward))
     }
 }
+
+// MARK: Answers
+
+/// `music.js` nowPlaying(): the page's track and clock.
+struct WebNowPlaying: Decodable {
+    let videoId: String
+    let title: String
+    let artist: String
+    let artwork: String
+    let duration: Double
+    let elapsed: Double
+    let rate: Double
+    let playing: Bool
+    let buffering: Bool
+    let ended: Bool
+    let endOfQueue: Bool
+    /// background.js says background audio is meant to be running.
+    let intent: Bool
+}
+
+/// `music.js` loadedTrack().
+struct LoadedTrack: Decodable {
+    let page: StreamProbe.Page
+    let title: String
+    let artist: String
+}

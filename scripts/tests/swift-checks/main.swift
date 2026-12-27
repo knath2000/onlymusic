@@ -76,5 +76,7 @@ expect(StreamProbe.family("::ffff:192.168.1.2") == "v4", "v4 written as v6")
 expect(StreamProbe.family(nil) == "unknown", "no address")
 
 checkPageCalls()
+checkNavigation()
+checkTrackGuard()
 
 print("swift-checks: all checks passed")

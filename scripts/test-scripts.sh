@@ -24,7 +24,8 @@ if command -v swiftc >/dev/null 2>&1; then
   probe_dir="$(mktemp -d)"
   trap 'rm -rf "$probe_dir"' EXIT
   (swiftc Onlymusic/Playback/StreamProbe.swift Onlymusic/Playback/NativeButton.swift \
-    Onlymusic/Web/PageCall.swift scripts/tests/swift-checks/*.swift \
+    Onlymusic/Web/PageCall.swift Onlymusic/Web/NavigationPolicy.swift Onlymusic/App/TrackAdvanceGuard.swift \
+    scripts/tests/swift-checks/*.swift \
     -o "$probe_dir/swift-checks" && "$probe_dir/swift-checks") &
   pids+=($!)
 else

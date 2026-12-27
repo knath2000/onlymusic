@@ -1,86 +1,58 @@
 import Foundation
 
-/// Covers the gap between tracks while locked. When a track is about to end or is buffering it
-/// holds a short background task until audio advances again. If nothing moves for 5 s it calls
-/// `play()` once, then `next()` once, then gives up. It does nothing unless background.js says
-/// audio is meant to be running, so a user pause, lost output or interruption stops it.
-@MainActor
-final class TrackAdvanceGuard {
-    struct State {
-        let intent: Bool
-        let playing: Bool
-        let buffering: Bool
-        let ended: Bool
-        let endOfQueue: Bool
-        let videoId: String
-        let elapsed: Double
-        let duration: Double
+/// Covers the gap between tracks while locked. When a track is about to end or is buffering the
+/// app must stay awake until audio advances again. If nothing moves for 5 s it asks for `play`
+/// once, then `next` once, then gives up. It asks for nothing unless background.js says audio is
+/// meant to be running, so a user pause, lost output or interruption stops it.
+///
+/// Only decides; `WebFallbackRemoteControl` acts on it. `scripts/tests/swift-checks` runs it on
+/// the Mac.
+struct TrackAdvanceGuard {
+    enum Action { case none, play, next, giveUp }
+
+    struct Decision: Equatable {
+        var action = Action.none
+        var stayAwake: Bool
     }
+
+    private enum Stage { case watching, played, skipped, gaveUp }
 
     private static let nearEndSeconds = 6.0
     private static let stuckSeconds = 5.0
 
-    private let play: () -> Void
-    private let next: () -> Void
-    private let log: (String) -> Void
-
-    private let awake = BackgroundTaskHold("Onlymusic.NextTrack")
-    private var last: State?
+    private var last: WebNowPlaying?
     private var stuckSince: Date?
-    private var stage = 0
+    private var stage = Stage.watching
 
-    init(play: @escaping () -> Void, next: @escaping () -> Void, log: @escaping (String) -> Void) {
-        self.play = play
-        self.next = next
-        self.log = log
-    }
-
-    func reset() {
-        stuckSince = nil
-        stage = 0
-        last = nil
-        awake.end()
-    }
-
-    func update(_ state: State) {
+    mutating func update(_ state: WebNowPlaying, at now: Date) -> Decision {
         guard state.intent, !(state.ended && state.endOfQueue) else {
-            reset()
-            return
+            self = TrackAdvanceGuard()
+            return Decision(stayAwake: false)
         }
-        let advancing = state.playing && !state.buffering && last.map {
-            $0.videoId != state.videoId || state.elapsed > $0.elapsed + 0.2
-        } ?? state.playing
+        let moved = last.map { $0.videoId != state.videoId || state.elapsed > $0.elapsed + 0.2 } ?? true
         last = state
 
-        if advancing {
+        if state.playing, !state.buffering, moved {
             stuckSince = nil
-            stage = 0
-            if state.duration > 0, state.duration - state.elapsed < Self.nearEndSeconds {
-                awake.begin()
-            } else {
-                awake.end()
-            }
-            return
+            stage = .watching
+            return Decision(stayAwake: state.duration > 0 && state.duration - state.elapsed < Self.nearEndSeconds)
         }
-        guard stage < 3 else { return }
-        awake.begin()
-        let since = stuckSince ?? Date()
+        guard stage != .gaveUp else { return Decision(stayAwake: false) }
+        let since = stuckSince ?? now
         stuckSince = since
-        guard Date().timeIntervalSince(since) >= Self.stuckSeconds else { return }
-        stuckSince = Date()
-        stage += 1
-        // play() on an ended track would repeat it, so go straight to the next one.
-        if stage == 1, state.ended { stage = 2 }
+        guard now.timeIntervalSince(since) >= Self.stuckSeconds else { return Decision(stayAwake: true) }
+        stuckSince = now
         switch stage {
-        case 1:
-            log("track guard: stuck, play()")
-            play()
-        case 2:
-            log("track guard: stuck, next()")
-            next()
-        default:
-            log("track guard: still stuck, giving up")
-            awake.end()
+        case .watching where !state.ended:
+            stage = .played
+            return Decision(action: .play, stayAwake: true)
+        case .watching, .played:
+            // play() on an ended track would repeat it, so that goes straight to the next one.
+            stage = .skipped
+            return Decision(action: .next, stayAwake: true)
+        case .skipped, .gaveUp:
+            stage = .gaveUp
+            return Decision(action: .giveUp, stayAwake: false)
         }
     }
 }

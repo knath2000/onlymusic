@@ -41,11 +41,9 @@ final class BackgroundPlaybackKeeper {
     /// Lock-screen / Control Center remote commands while the web `<video>` is audible.
     private let webFallbackRemote: WebFallbackRemoteControl
 
-    /// True while `NativePlayback` has the sound: it has its own lock-screen controls and session
-    /// handling, and background.js stands down by itself.
-    var nativeOwnsPlayback: () -> Bool = { false }
-    /// When native last gave the sound back to the page.
-    var nativeReleasedAt: () -> Date = { .distantPast }
+    /// While it has the sound it has its own lock-screen controls and session handling, and
+    /// background.js stands down by itself.
+    private let native: NativePlayback
 
     private let observers = NotificationObservers()
     private lazy var awake = BackgroundTaskHold("Onlymusic.KeepPlaying") { [weak self] ending in
@@ -68,9 +66,11 @@ final class BackgroundPlaybackKeeper {
 
     init(
         page: PagePlayer,
+        native: NativePlayback,
         diagnostics: DiagnosticsStore
     ) {
         self.page = page
+        self.native = native
         self.diagnostics = diagnostics
         self.webFallbackRemote = WebFallbackRemoteControl(
             page: page,
@@ -112,7 +112,7 @@ final class BackgroundPlaybackKeeper {
             // them does not re-categorize or re-activate the session.
             var hasTrack = playing
             if !hasTrack { hasTrack = await self.page.ask(.hasTrack) }
-            guard current == self.transition, hasTrack, !self.nativeOwnsPlayback() else { return }
+            guard current == self.transition, hasTrack, !self.native.ownsPlayback else { return }
             self.webFallbackRemote.install()
         }
     }
@@ -126,7 +126,7 @@ final class BackgroundPlaybackKeeper {
 
     /// The web player got the sound back from native. Off screen it needs the lock-screen controls.
     func nativeDidRelease() {
-        guard UIApplication.shared.applicationState != .active, !nativeOwnsPlayback() else { return }
+        guard UIApplication.shared.applicationState != .active, !native.ownsPlayback else { return }
         webFallbackRemote.install()
     }
 
@@ -159,7 +159,7 @@ final class BackgroundPlaybackKeeper {
                 guard let self, current == self.transition else { return }
                 let playing = await self.page.ask(.isPlaying)
                 guard current == self.transition, !Task.isCancelled else { return }
-                if playing || self.nativeOwnsPlayback() {
+                if playing || self.native.ownsPlayback {
                     self.wentToBackground = false
                     return
                 }
@@ -265,12 +265,12 @@ final class BackgroundPlaybackKeeper {
         let otherAudio = session.isOtherAudioPlaying
 
         // NativePlayback handles its own; reacting here too could start the page under it.
-        if nativeOwnsPlayback() {
+        if native.ownsPlayback {
             if type == .ended { interruptionActive = false }
             return
         }
         // WebKit taking the sound back from native interrupts the app's session, with no end.
-        if type == .began, !otherAudio, Date().timeIntervalSince(nativeReleasedAt()) < 2 {
+        if type == .began, !otherAudio, Date().timeIntervalSince(native.releasedAt) < 2 {
             log("audio interruption ignored: the page took the sound back from native")
             return
         }

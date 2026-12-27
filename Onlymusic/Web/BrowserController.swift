@@ -28,13 +28,6 @@ final class BrowserRootView: UIView {
 @MainActor
 final class BrowserController: NSObject {
     static let startURL = URL(string: "https://music.youtube.com/")!
-    private static let allowedSchemes: Set<String> = ["http", "https", "about", "blob", "data"]
-    /// Hosts that would take the user out of the music experience (App Store / Play Store
-    /// "get the app" links promoted on the mobile page).
-    private static let blockedHostSuffixes: [String] = [
-        "apps.apple.com", "itunes.apple.com", "play.google.com"
-    ]
-
     let rootView = BrowserRootView()
     let webView: WKWebView
     private let page: PagePlayer
@@ -43,12 +36,10 @@ final class BrowserController: NSObject {
     var onHiddenDiagnosticsGesture: (() -> Void)?
 
     private let diagnostics: DiagnosticsStore
-    private let scriptLoader = ScriptLoader()
-    private var backgroundKeeper: BackgroundPlaybackKeeper!
-    private var native: NativePlayback!
-    private var ruleList: WKContentRuleList?
+    private let backgroundKeeper: BackgroundPlaybackKeeper
+    private let native: NativePlayback
 
-    private var recovery: PageRecovery!
+    private let recovery: PageRecovery
     private let offlineView = OfflineView()
     private let pathMonitor = NWPathMonitor()
     private var failedURL: URL?
@@ -56,26 +47,22 @@ final class BrowserController: NSObject {
 
     init(diagnostics: DiagnosticsStore) {
         self.diagnostics = diagnostics
-        let configuration = WebViewConfigurationBuilder.makeConfiguration(scriptLoader: scriptLoader)
+        let configuration = WebViewConfigurationBuilder.makeConfiguration(scriptLoader: ScriptLoader())
         let webView = WKWebView(frame: .zero, configuration: configuration)
-        self.webView = webView
-        page = PagePlayer(webView: webView)
-        super.init()
-
+        let page = PagePlayer(webView: webView)
+        let native = NativePlayback(page: page, diagnostics: diagnostics)
         // Keeps web audio alive in the background and owns the lock-screen controls.
-        backgroundKeeper = BackgroundPlaybackKeeper(
-            page: page,
-            diagnostics: diagnostics
-        )
+        let keeper = BackgroundPlaybackKeeper(page: page, native: native, diagnostics: diagnostics)
+        native.onRelease = { [weak keeper] in keeper?.nativeDidRelease() }
 
-        native = NativePlayback(page: page, diagnostics: diagnostics)
-        native.onRelease = { [weak self] in self?.backgroundKeeper.nativeDidRelease() }
-        backgroundKeeper.nativeReleasedAt = { [weak self] in self?.native.releasedAt ?? .distantPast }
-        backgroundKeeper.nativeOwnsPlayback = { [weak self] in self?.native.ownsPlayback ?? false }
-
-        recovery = PageRecovery(webView: webView, page: page, diagnostics: diagnostics) { [weak self] in
-            self?.backgroundKeeper.pageDidRestore()
+        self.webView = webView
+        self.page = page
+        self.native = native
+        backgroundKeeper = keeper
+        recovery = PageRecovery(webView: webView, page: page, diagnostics: diagnostics) { [weak keeper] in
+            keeper?.pageDidRestore()
         }
+        super.init()
 
         configuration.userContentController.add(
             WeakScriptMessageHandler(self),
@@ -113,7 +100,6 @@ final class BrowserController: NSObject {
             Task { @MainActor in
                 guard let self else { return }
                 if let ruleList {
-                    self.ruleList = ruleList
                     self.webView.configuration.userContentController.add(ruleList)
                     self.diagnostics.setContentRules(.active(ruleCount: ruleCount))
                 } else {
@@ -197,28 +183,12 @@ final class BrowserController: NSObject {
 
     // MARK: External links
 
-    /// YouTube and Google sign-in / consent hosts stay in the web view.
-    private func isInternalHost(_ url: URL) -> Bool {
-        guard let host = url.host?.lowercased() else { return true }
-        if ["youtube.com", "youtu.be", "youtube-nocookie.com"].contains(where: { host == $0 || host.hasSuffix("." + $0) }) {
-            return true
-        }
-        // accounts.google.com plus the country domains sign-in bounces through.
-        return host.range(of: #"^(accounts|consent|myaccount|gds)\.google\.[a-z]{2,3}(\.[a-z]{2})?$"#,
-                          options: .regularExpression) != nil
-    }
-
     private func openExternally(_ url: URL) {
         guard ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
               var presenter = rootView.window?.rootViewController else { return }
         while let presented = presenter.presentedViewController { presenter = presented }
         diagnostics.log("opened external link (\(url.host ?? "-"))", script: "web")
         presenter.present(SFSafariViewController(url: url), animated: true)
-    }
-
-    private func isBlockedExternalHost(_ url: URL) -> Bool {
-        guard let host = url.host?.lowercased() else { return false }
-        return Self.blockedHostSuffixes.contains { host == $0 || host.hasSuffix("." + $0) }
     }
 
     // MARK: Hidden diagnostics gesture (three-finger double tap)
@@ -254,40 +224,25 @@ extension BrowserController: WKNavigationDelegate {
     func webView(_ webView: WKWebView,
                  decidePolicyFor navigationAction: WKNavigationAction,
                  decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-        guard let url = navigationAction.request.url, let scheme = url.scheme?.lowercased() else {
+        guard let url = navigationAction.request.url, url.scheme != nil else {
             decisionHandler(.allow)
             return
         }
-        guard Self.allowedSchemes.contains(scheme) else {
-            // Never hand off to the native YouTube Music app, Safari, Google Chrome, or a
-            // custom URL scheme the page tries to open.
-            diagnostics.log("cancelled \(scheme) navigation", script: "web")
-            decisionHandler(.cancel)
-            return
+        let isTappedLink = navigationAction.navigationType == .linkActivated
+            && navigationAction.targetFrame?.isMainFrame == true
+        let decision = NavigationPolicy.decide(url, isTappedLink: isTappedLink, currentHost: webView.url?.host)
+        decisionHandler(decision == .allow ? .allow : .cancel)
+        follow(decision, request: navigationAction.request, url: url)
+    }
+
+    private func follow(_ decision: NavigationPolicy.Decision, request: URLRequest, url: URL) {
+        switch decision {
+        case .allow: break
+        case let .cancel(reason):
+            if let reason { diagnostics.log(reason, script: "web") }
+        case .openExternally: openExternally(url)
+        case .loadHere: webView.load(request)
         }
-        if isBlockedExternalHost(url) {
-            // "Get the app" links to the App Store / Play Store stay out of the shell.
-            diagnostics.log("blocked external host \(url.host ?? "-")", script: "web", level: .debug)
-            decisionHandler(.cancel)
-            return
-        }
-        // Only tapped links are redirected: sign-in redirects and form posts stay untouched.
-        if navigationAction.navigationType == .linkActivated,
-           navigationAction.targetFrame?.isMainFrame == true,
-           ["http", "https"].contains(scheme) {
-            if !isInternalHost(url) {
-                decisionHandler(.cancel)
-                openExternally(url)
-                return
-            }
-            if url.host != webView.url?.host {
-                // Loading it ourselves stops iOS handing the tap to the native app.
-                decisionHandler(.cancel)
-                webView.load(navigationAction.request)
-                return
-            }
-        }
-        decisionHandler(.allow)
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
@@ -331,21 +286,7 @@ extension BrowserController: WKUIDelegate {
                  windowFeatures: WKWindowFeatures) -> WKWebView? {
         // Only popups (`target="_blank"`, `window.open`) with no target frame reach this delegate.
         guard navigationAction.targetFrame == nil, let url = navigationAction.request.url else { return nil }
-        let scheme = url.scheme?.lowercased() ?? ""
-        guard Self.allowedSchemes.contains(scheme), !isBlockedExternalHost(url) else {
-            diagnostics.log("cancelled popup to \(url.host ?? scheme)", script: "web")
-            return nil
-        }
-        // Ignore the initial about:blank window some popups open before navigating: loading it in
-        // the main web view would replace the current page with a blank one.
-        if scheme == "about" { return nil }
-        if !isInternalHost(url) {
-            openExternally(url)
-            return nil
-        }
-        // Google sign-in and other popups open in the same web view (single-view shell).
-        diagnostics.log("popup loaded in same web view (\(url.host ?? "-"))", script: "web")
-        webView.load(URLRequest(url: url))
+        follow(NavigationPolicy.decidePopup(url), request: URLRequest(url: url), url: url)
         return nil
     }
 }
