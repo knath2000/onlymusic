@@ -20,6 +20,8 @@ Onlymusic is a **web-native wrapper** for YouTube Music: `music.youtube.com`'s m
 │  ├─ ScriptLoader           bundles Scripts/*.js into WKUserScripts (fixed order)│
 │  ├─ BackgroundPlaybackKeeper   background task, resume bursts, audio session    │
 │  │   └─ WebFallbackRemoteControl  MPRemoteCommandCenter + MPNowPlayingInfoCenter │
+│  ├─ PagePlayer / PageCall   the only way Swift calls the page                 │
+│  ├─ NativePlayback         one track through AVPlayer, on request (§8)        │
 │  └─ DiagnosticsStore / DiagnosticsView  hidden three-finger double-tap sheet   │
 │                                                                               │
 │ WKWebView  ──loads──►  https://music.youtube.com/                             │
@@ -42,7 +44,7 @@ Onlymusic is a **web-native wrapper** for YouTube Music: `music.youtube.com`'s m
 | Lock-screen controls, artwork, progress | `WebFallbackRemoteControl` + `music.js` | Only an exclusive (non-mixable) session can own Now Playing. Metadata, artwork and progress are republished when they change; remote commands are forwarded to the page. |
 | “Are you there?” / still-listening prompts, idle timer | `music.js` | YTM pauses long sessions with `ytmusic-you-there-renderer`; clicking its affirmative button and refreshing `window._lact` keeps long background sessions alive. |
 | YTM promo banners / “Open in app” | `ui-cleanup.js` | Hide promo renderers and app hand-off links; force dark. |
-| Native AVPlayer / gapless | **not in v0.1** | Planned as a separate playback owner; integration points are listed in §8 and [NATIVE_AUDIO.md](NATIVE_AUDIO.md). |
+| Native AVPlayer / gapless | `NativePlayback` | One track on request, from the diagnostics sheet; gapless is not built. See §8 and [NATIVE_AUDIO.md](NATIVE_AUDIO.md). |
 
 ## 3. Web-view configuration (fixed decisions)
 
@@ -62,7 +64,7 @@ All configuration lives in `Onlymusic/Web/WebViewConfigurationBuilder.swift`.
 
 **Layout (v0.1).** `ContentView` puts the web view inside the top and bottom safe areas and ignores only the horizontal edges, with a black background behind the status bar. YTM's mobile page assumes browser chrome below the status bar and does not pad its header, so starting below the top inset keeps its header clear of the Dynamic Island; the bottom inset keeps its player bar above the home indicator.
 
-**Navigation policy.** `BrowserController` keeps `http`, `https`, `about`, `blob`, `data` in the web view. Other schemes (`youtube://`, `googlechrome://`, `intent://`, App Store deep links) are cancelled and logged. Hosts `apps.apple.com`, `itunes.apple.com`, `play.google.com` are blocked because they are “get the app” hand-offs. `target=_blank`/`window.open` popups are loaded in the same web view (this is how Google sign-in completes); `about:blank` popups are ignored.
+**Navigation policy.** The rules are in `NavigationPolicy` (tested on the Mac); `BrowserController` carries them out. It keeps `http`, `https`, `about`, `blob`, `data` in the web view. Other schemes (`youtube://`, `googlechrome://`, `intent://`, App Store deep links) are cancelled and logged. Hosts `apps.apple.com`, `itunes.apple.com`, `play.google.com` are blocked because they are “get the app” hand-offs. `target=_blank`/`window.open` popups are loaded in the same web view (this is how Google sign-in completes); `about:blank` popups are ignored.
 
 ## 4. Injected script modules
 
@@ -71,8 +73,8 @@ Scripts are plain `.js` files in `Onlymusic/Scripts/`, copied into the bundle as
 | Order | File | Injection time | Frames | Purpose |
 | --- | --- | --- | --- | --- |
 | 1 | `adblock.js` v0.5.0 | document start | all | Hook `fetch`/XHR/`JSON.parse`/`ytInitialPlayerResponse`/`ytInitialData`; prune ad keys from player/feed/next responses; dismiss enforcement and still-watching prompts; report prune counters. Host-gated to `youtube.com` (includes `music.youtube.com`). |
-| 2 | `background.js` v0.6.0 | document start | all | Visibility spoof, swallowed lifecycle events, 3 s transition window, pause net, stall watchdog, audio-interruption gating; exposes `window.__onlymusicBg` (top YouTube frame only). Forked from Onlyu with namespace rename only. |
-| 3 | `music.js` v0.4.2 | document start | top frame only | YTM glue: player transport on `window.__onlymusic` (playerApi first, video/DOM fallback), `remoteNext`/`remotePrevious`, affirmative-click for “Are you there?”/still-listening prompts, `_lact` heartbeat every 60 s, throttled player state diagnostics. Only acts on `music.youtube.com`. |
+| 2 | `background.js` v0.6.1 | document start | all | Visibility spoof, swallowed lifecycle events, 3 s transition window, pause net, stall watchdog, audio-interruption gating; exposes `window.__onlymusicBg` (top YouTube frame only). Forked from Onlyu with namespace rename only. |
+| 3 | `music.js` v0.5.0 | document start | top frame only | YTM glue: player transport on `window.__onlymusic` (playerApi first, video/DOM fallback), `remoteNext`/`remotePrevious`, affirmative-click for “Are you there?”/still-listening prompts, `_lact` heartbeat every 60 s, throttled player state diagnostics. Only acts on `music.youtube.com`. |
 | 4 | `ui-cleanup.js` v0.1.0 | document end | all | CSS-hide YTM promo/upsell/install renderers and leftover ad containers; hide short CTA links/buttons by whole-label match (“Open in app”, “Get YouTube Music Premium”); force `<html dark>`. Only acts on `music.youtube.com`. |
 
 Rules for every module:
@@ -106,8 +108,12 @@ Payloads are plain objects with a `type` string. Unknown types decode to `.unkno
 
 Native drives the page only through namespaced globals:
 
-- `window.__onlymusicBg.*`: `leaveForeground()`, `enterForeground()`, `resume()`, `isPlaying()`, `resumeAfterInterruption()`, `remotePause()`, `remotePlay()`, `remoteToggle()`, `remoteSeek(t)`.
-- `window.__onlymusic.*`: `play()`, `pause()`, `seek(t)`, `next()`, `previous()`, `remoteNext()`, `remotePrevious()`, `getState()`, `hasPlayerApi()`, `streamProbe()`.
+- `window.__onlymusicBg.*` ([USERSCRIPTS.md](USERSCRIPTS.md) §2.2)
+- `window.__onlymusic.*` (USERSCRIPTS §3)
+
+Swift reaches them only through `PageCall` (which function, with encoded arguments) and `PagePlayer`
+(runs it and decodes the answer). A missing function or a script error answers `null`, which counts
+as `false`. Don't write JavaScript in Swift strings: add a function to the script, where it has tests.
 
 `music.js` uses `ytmusic-player.playerApi` first (fallback `#movie_player`), then the `<video>` element. If none of the API names exist, `next()`/`previous()` click YTM's real `.next-button`/`.previous-button` or exact `aria-label` buttons. This is deliberate: YouTube Music is replacing `ytmusic-player-bar` with “Wiz” miniplayer components, so no core feature depends on the player-bar DOM.
 
@@ -154,8 +160,8 @@ Page side (`background.js`): visibility spoof; lifecycle events swallowed; 3 s t
 
 - **Install** when leaving the foreground with a track loaded. `MPRemoteCommandCenter` targets are added once and re-added only on a track change or every 10 s (new ones before old ones are removed).
 - **Refresh:** reads the page every 1 s while playing and 5 s while paused; publishes only when track, state, rate or artwork changes, elapsed drifts by more than 1.5 s, or on the 10 s safety check. Artwork belongs to one video ID and is retried up to 3 times.
-- **Remote commands**: play/pause/toggle/seek → `__onlymusicBg.remote*` (play and seek go through `playerApi`); next/previous → `remoteSkip()` then `__onlymusic.remoteNext()/remotePrevious()`.
-- **`TrackAdvanceGuard`:** while locked and meant to be playing, holds a short background task when a track is about to end or is buffering. Stuck for 5 s → `play()` once, then `next()` once, then stop. Inactive after a user pause, lost output, interruption or the end of the queue.
+- **Remote commands**: play/pause/toggle/seek → `__onlymusicBg.remote*` (play and seek go through `playerApi`); next/previous → `__onlymusic.remoteNext()/remotePrevious()`, which call `remoteSkip()` themselves.
+- **`TrackAdvanceGuard`** (only decides; tested on the Mac): while locked and meant to be playing, holds a short background task when a track is about to end or is buffering. Stuck for 5 s → `play()` once, then `next()` once, then stop. Inactive after a user pause, lost output, interruption or the end of the queue.
 - **Uninstall** on foreground return: remove targets, clear Now Playing and artwork.
 
 ### Page recovery and navigation
@@ -177,13 +183,21 @@ N1 is built (`Playback/NativePlayback.swift`, started only from the diagnostics 
 playback, `BackgroundPlaybackKeeper` installs no web lock-screen controls and doesn't release the
 audio session. The points below are the contract for it and later milestones.
 
-Not implemented in v0.1. Full design: [NATIVE_AUDIO.md](NATIVE_AUDIO.md). The hooks that exist now so the native phase can be added incrementally:
+Later milestones are designed in [NATIVE_AUDIO.md](NATIVE_AUDIO.md). Rules that hold now:
 
-- **Audio session**: the single non-mixable playback category is set at launch and shared by WebKit and any future native player owner. `PlaybackAudioSession.activateExclusive()` is an alias of `activate()` (no mode switch). `BackgroundPlaybackKeeper` should call into the native coordinator on `willResignActive` (latch/leave), `didEnterBackground`, `didBecomeActive` (hand-back), and interruptions, instead of unconditionally installing `WebFallbackRemoteControl`.
-- **Remote commands / Now Playing**: exactly one owner at a time. A `NativePlaybackCoordinator` exposes `ownsPlayback`; `WebFallbackRemoteControl` declines installs/commands while the native owner is active, and the native player installs its own `MPRemoteCommandCenter` targets when it takes over.
-- **Page cooperation**: the web player must yield when native takes the audio: `music.js` (or a new `native-audio.js`) exposes `yieldToNative`/`resumeFromNative` and reports the web clock so native can seek to the same position before unmuting. `background.js` already stands down when `window.__onlymusicHandoff.active()` returns true (the hook was kept from Onlyu).
-- **Browse stays web**: YTM's UI remains the source of truth for what should play; native playback mirrors or takes ownership of the audio stream resolved for the same track IDs. Native must fall back to the web player on any failure.
-- **File layout when implemented**: `Onlymusic/Playback/` (`NativePlaybackCoordinator.swift`, `MusicStreamResolver.swift`, `NativeQueuePlayer.swift`, `NativeRemoteControl.swift`) and `Onlymusic/Scripts/native-audio.js`; register only the JS module in `ScriptLoader.modules`.
+- **Audio session**: one non-mixable category, set at launch and shared by WebKit and native. Never
+  change the category or activation during the lock transition.
+- **One owner of the lock screen**: `NativePlayback.ownsPlayback` says who has the sound. The web
+  controls aren't installed while it is true. When native ends it clears its own controls, tells the
+  page to carry on, and only then are the web controls installed.
+- **`NativeSession`** holds everything that belongs to one native track (player, observers, timer,
+  intent). Async work compares its session with the current one, so an old track can't affect a new one.
+- **`PlayIntent`** decides whether the user wants sound: which commands are real presses, and what an
+  interruption means. It has no AVFoundation, so its cases are tested on the Mac.
+- **Page cooperation**: `yieldToNative` / `resumeFromNative` / `skipFromNative` in `music.js`.
+  `background.js` stands down while `window.__onlymusicHandoff.active()` is true. WebKit can ignore a
+  pause, so one request to pause is never assumed to have worked.
+- **Browse stays web**: the page decides what plays. On any failure the web player takes over.
 
 ## 9. Data that survives app updates
 
@@ -198,19 +212,39 @@ Onlymusic/App/BrowserModel.swift            owns DiagnosticsStore + BrowserContr
 Onlymusic/App/PlaybackAudioSession.swift    single stable non-mixable playback session
 Onlymusic/App/BackgroundPlaybackKeeper.swift notification-driven background lifecycle
 Onlymusic/App/WebFallbackRemoteControl.swift lock-screen/Now Playing owner for web playback
-Onlymusic/App/RemoteCommandTargets.swift     lock-screen buttons, shared by the web and native owners
-Onlymusic/Web/BrowserController.swift       single web view, navigation policy, bridge handler, gesture
+Onlymusic/App/LockScreenControls.swift       buttons, Now Playing and artwork; web and native each have one
+Onlymusic/App/RemoteCommandTargets.swift     registers the lock-screen buttons
+Onlymusic/App/TrackAdvanceGuard.swift        what to do when a track change stalls while locked
+Onlymusic/Web/BrowserController.swift       single web view, link handling, bridge handler, gesture
+Onlymusic/Web/NavigationPolicy.swift        where a link may go
+Onlymusic/Web/PageCall.swift                calls into the injected scripts, and their answers
+Onlymusic/Web/PagePlayer.swift              runs a PageCall in the web view
+Onlymusic/Web/PageRecovery.swift            restores track and position after a web process crash
+Onlymusic/Web/OfflineView.swift             shown when nothing could be loaded
 Onlymusic/Web/WebViewContainer.swift        SwiftUI UIViewRepresentable wrapper hosting BrowserController.rootView
 Onlymusic/Web/WebViewConfigurationBuilder.swift  fixed WKWebView configuration
 Onlymusic/Web/ScriptLoader.swift            module order + WKUserScript creation
 Onlymusic/Web/ContentRuleStore.swift        compile/cache adblock-rules.json
-Onlymusic/Playback/StreamProbe.swift        native stream test (diagnostics only, NATIVE_AUDIO §5.1)
+Onlymusic/Playback/MusicStreamResolver.swift finds a stream AVPlayer can open
+Onlymusic/Playback/StreamProbe.swift        results of the native stream test (NATIVE_AUDIO §5.1)
 Onlymusic/Playback/NativePlayback.swift     plays one track through AVPlayer on request (NATIVE_AUDIO §5.2)
-Onlymusic/Playback/NativeButton.swift       tells a real play/pause press from a stray one
+Onlymusic/Playback/NativeSession.swift      everything belonging to one native track
+Onlymusic/Playback/PlayIntent.swift         whether the user wants sound; real presses and stray ones
 Onlymusic/Bridge/BridgeMessage.swift        typed page→native payloads
 Onlymusic/Features/DiagnosticsStore.swift   ring buffer, script/stats state, snapshot
 Onlymusic/Features/DiagnosticsView.swift    hidden diagnostics sheet
-Onlymusic/Support/Log.swift                 os_log categories (com.knath88.onlymusic)
+Onlymusic/Support/Log.swift                 log levels and os_log categories (com.knath88.onlymusic)
+Onlymusic/Support/BackgroundTaskHold.swift  one background task that always ends
+Onlymusic/Support/NotificationObservers.swift main-actor observers that end with their owner
 Onlymusic/Scripts/adblock.js, background.js, music.js, ui-cleanup.js
 Onlymusic/Resources/adblock-rules.json
+scripts/tests/swift-checks/                 Mac checks of the Swift files without UIKit or WebKit
 ```
+
+### Swift 6
+
+The app uses Swift 6 mode with the main actor as default isolation. Swift 6 also checks isolation
+while running: a main-actor closure that iOS calls on another thread crashes the app. Closures for
+remote commands, artwork, network changes, player observation and seeking are therefore `@Sendable`
+and hop to the main actor themselves. Do the same for any new callback whose thread Apple doesn't
+document. The files that `swift-checks` compiles are `nonisolated`.

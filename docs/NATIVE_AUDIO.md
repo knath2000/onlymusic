@@ -200,7 +200,7 @@ Onlymusic/Scripts/
 "Test current track" in the diagnostics sheet checks two sources for the loaded track:
 
 - **page** — `music.js` `streamProbe()`: what the page's own response offers (no request);
-- **app** — `Playback/StreamProbe.swift`: one cookie-free `IOS_PRODUCER` request, plus one fetch of
+- **app** — `Playback/MusicStreamResolver.swift`: one cookie-free `IOS_PRODUCER` request, plus one fetch of
   the playlist it names. It identifies itself as another YouTube app, as Onlyu's does.
 
 A Mac run on 2026-12-26 returned a playlist with separate audio tracks for one public track. Onlyu
@@ -230,7 +230,7 @@ returned a stream without ads or a bot check. One track says little about reliab
   next/previous it changes track itself. Picking another track or position in the page also ends
   native. The page's play button controls native, but the page looks paused meanwhile.
 - Taking the sound from the page can send it a play/pause command nobody pressed (seen on the
-  iPhone within a second of each start, not in the simulator). `NativeButton` ignores those: through
+  iPhone within a second of each start, not in the simulator). `PlayIntent` ignores those: through
   the page, in the first 2 s and during interruptions. The log shows each command and its use.
 - WebKit taking the sound back interrupts the app's own session and never ends it.
   `BackgroundPlaybackKeeper` ignores an interruption within 2 s of native's release, and leaves
@@ -259,6 +259,12 @@ repeated there is unknown.
 Simulator (iOS 27.3, signed out, 2026-12-26): start, return, lock, pause/play/seek from the lock
 screen, track end while locked, page play and both forced failures passed. The simulator doesn't
 draw the lock-screen play buttons (same with the previous commit), but they work.
+
+Build 6 restructured this code with no intended change in behaviour. In the simulator YouTube refused
+the stream (`result=bot`), and the web player kept playing as intended. The player was therefore
+tested with a local test tone in place of the stream: start, page button, lock, pause/play/seek/next
+on the lock screen, track end while locked and both forced failures passed. A real stream on build 6
+has not been tested yet.
 
 Not covered: gapless, preloading, history and Premium quality. The audio segments carry no visible
 trimming information, so N2 must measure whether gaps are inaudible.

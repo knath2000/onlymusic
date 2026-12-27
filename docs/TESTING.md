@@ -7,7 +7,7 @@ screen (Debug configuration, inspectable from Safari).
 Before each device pass:
 
 ```bash
-scripts/test-scripts.sh    # syntax + 5 harnesses + the stream-probe Swift checks
+scripts/test-scripts.sh    # syntax + 5 harnesses + the Swift checks (swift-checks)
 scripts/build.sh           # unsigned compile check
 ```
 
@@ -90,6 +90,16 @@ Record pass/fail and the diagnostics snapshot (`Copy diagnostics`) for any failu
 | N1.2c, N1.3 | Return to web and lock; lock-screen controls | Pass (user); not visible in the copied log |
 | N1.4–N1.6 | Next/track end, headphones, calls, more songs, cellular, next day | Not reported yet |
 
+### 2026-12-26 — build 6 (restructuring, Swift 6): **not yet tested on the iPhone**
+
+- **Change:** same behaviour intended, new structure (ARCHITECTURE §10), Swift 6 mode;
+  background v0.6.1, music v0.5.0.
+- **Verification:** `scripts/test-scripts.sh`, `scripts/build.sh` and a Release build pass.
+- **Simulator** (signed out): web playback and lock-screen buttons; native playback with a local test
+  tone (NATIVE_AUDIO §5.2); external and other-app links; the offline view. All pass.
+- **Needs the iPhone:** the lock gap (R1), headphones, calls and Siri, going offline and back, a real
+  native stream, cellular. Run §2 and §5.2, starting with 2.1 and N1.1.
+
 ---
 
 ## 1. Install, page load, sign-in (Phase 1 — installed and in use; record rows)
@@ -97,7 +107,7 @@ Record pass/fail and the diagnostics snapshot (`Copy diagnostics`) for any failu
 | # | Step | Expected |
 | --- | --- | --- |
 | 1.1 | Open Onlymusic from home screen | Loads `music.youtube.com` dark, header below the status bar, no white flash. |
-| 1.2 | Three-finger double tap | Diagnostics sheet opens. Scripts `adblock` v0.5.0, `background` v0.6.0, `music` v0.3.0, `ui-cleanup` v0.1.0 all green; content rules `active (8 rules)`. |
+| 1.2 | Three-finger double tap | Diagnostics sheet opens. Scripts `adblock` v0.5.0, `background` v0.6.1, `music` v0.5.0, `ui-cleanup` v0.1.0 all green; content rules `active (8 rules)`. |
 | 1.3 | Scroll home | No “Open in app” / “Get the app” banner; no YTM promo mealbar/background promo. Normal album/playlist cards remain. |
 | 1.4 | Tap Sign in, complete Google login | Google account sheet/flow completes inside the app; returns to YouTube Music signed in. |
 | 1.5 | Open Library / a playlist / search | Pages render and navigate inside the same web view; back gesture works. |
@@ -127,7 +137,7 @@ YTM-specific things to verify while debugging §2:
 - The web `<video>` is still the audible element (Web Inspector: `document.querySelector('video').paused`).
 - `window.__onlymusic.getState()` returns `title`/`artist` from `playerApi.getVideoData()`. If the
   lock-screen title is empty but audio plays, the metadata extraction in
-  `WebFallbackRemoteControl.nowPlayingJS` needs a selector update (see USERSCRIPTS §3).
+  `nowPlaying()` in `music.js` needs a selector update (see USERSCRIPTS §3).
 - Background resume must find the player even while the page renders the “Are you there?” prompt.
 
 ## 3. Ad blocking on the free account (Phase 3)
@@ -178,7 +188,7 @@ Read the results with the decision table in [NATIVE_AUDIO.md](NATIVE_AUDIO.md) �
 Results so far, 2026-12-26 (N0.1, 2 of 5): two audio-only songs, home Wi-Fi, IPv6: `app: result=ok`
 in 5 of 5 requests, no ads; page ciphered with ads.
 
-### 5.2 N1: play one track natively (build 5)
+### 5.2 N1: play one track natively (build 5 and later)
 
 Diagnostics sheet → "Play this track natively". Each start also adds a stream-test line, so these
 runs count towards N0.1–N0.3.
@@ -214,7 +224,7 @@ node scripts/tests/background.test.mjs Onlymusic/Scripts/background.js   # ~25 s
 node scripts/tests/background-races.test.mjs Onlymusic/Scripts/background.js  # fake clock
 node scripts/tests/music.test.mjs Onlymusic/Scripts/music.js               # ~3 s
 node scripts/tests/ui-cleanup.test.mjs Onlymusic/Scripts/ui-cleanup.js
-swiftc Onlymusic/Playback/StreamProbe.swift scripts/tests/stream-probe/main.swift -o /tmp/stream-probe && /tmp/stream-probe
+scripts/test-scripts.sh   # all of these, plus the Swift checks in scripts/tests/swift-checks
 ```
 
 - `background.test.mjs` and `adblock.test.mjs` are Onlyu’s harnesses with the bridge/global names

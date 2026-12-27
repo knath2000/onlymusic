@@ -88,12 +88,13 @@ See [docs/SETUP.md](docs/SETUP.md) for signing, the 7-day free-team expiry, the 
 Onlymusic.xcodeproj/        Xcode project (synchronized-folder project, shared scheme)
 Onlymusic/
   App/                      App entry, BrowserModel, ContentView, PlaybackAudioSession,
-                            BackgroundPlaybackKeeper, WebFallbackRemoteControl
+                            BackgroundPlaybackKeeper, lock-screen controls
   Web/                      WKWebView configuration, ScriptLoader, ContentRuleStore,
-                            BrowserController (single web view), WebViewContainer
+                            BrowserController (single web view), PagePlayer, NavigationPolicy
+  Playback/                 One track through AVPlayer on request, and its stream test
   Bridge/                   Typed bridge messages + weak script-message handler
   Features/                 DiagnosticsStore + DiagnosticsView
-  Support/                  AppInfo, os_log categories
+  Support/                  AppInfo, logging, background task and notification helpers
   Scripts/                  Injected user scripts: adblock, background, music, ui-cleanup
   Resources/                WKContentRuleList JSON (adblock-rules.json)
   Assets.xcassets/          App icon (edge-to-edge neon logo, opaque 1024×1024 PNG) / accent colour

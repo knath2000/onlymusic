@@ -73,11 +73,11 @@ page load.
 
 ---
 
-## 2. `background.js` v0.6.0
+## 2. `background.js` v0.6.1
 
 - **Injection:** document start, all frames; only acts in the top YouTube frame.
 - **Global:** `window.__onlymusicBg`. Forked from Onlyu with the namespace/bridge renamed; the
-  transition constants are unchanged from Onlyu; v0.6.0 adds the rules under "Real pauses".
+  transition constants are unchanged from Onlyu; v0.6 adds the rules under "Real pauses".
 
 ### 2.1 Behaviour
 
@@ -131,12 +131,13 @@ page load.
 
 ---
 
-## 3. `music.js` v0.4.2
+## 3. `music.js` v0.5.0
 
 - **Injection:** document start, top frame only. Only acts on `music.youtube.com`; elsewhere it
   only announces itself.
-- **Global:** `window.__onlymusic = { version, ready, hasPlayerApi, getState, play, pause, seek,
-  next, previous, remoteNext, remotePrevious, streamProbe }`.
+- **Global:** `window.__onlymusic = { version, hasPlayerApi, getState, play, pause, seek, next,
+  previous, remoteNext, remotePrevious, currentTime, nowPlaying, loadedTrack, restore, streamProbe }`,
+  plus the hand-over calls in §3.5.
 
 ### 3.1 Player transport
 
@@ -158,8 +159,13 @@ page load.
     `[aria-label="Next track"]`, `[title="Next song"]`, `[title="Next track"]`.
   - previous: same with `.previous-button`, `[aria-label="Previous song"]`,
     `[aria-label="Previous track"]`, `[title=…]`.
-- **`remoteNext()` / `remotePrevious()`:** used by `WebFallbackRemoteControl`; call `next()` /
-  `previous()`, log `remote next` / `remote previous`, return a boolean handled flag.
+- **`remoteNext()` / `remotePrevious()`:** used by `WebFallbackRemoteControl`; call
+  `__onlymusicBg.remoteSkip()`, then `next()` / `previous()`, log `remote next` / `remote previous`, return a boolean handled flag.
+- **`nowPlaying()`:** JSON for the lock screen (`WebNowPlaying` in Swift): track, artwork, clock, and
+  whether it is playing, buffering, ended, at the end of the queue, or meant to be playing.
+- **`loadedTrack()`:** JSON `{ page, title, artist }`, where `page` is `streamProbe()`'s answer.
+- **`restore(videoId, time, playing)`:** after a reload, goes back to the saved position. Used by
+  `PageRecovery`, which repeats it until it returns true.
 
 ### 3.2 Idle / “Are you there?” handling
 
