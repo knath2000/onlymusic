@@ -6,7 +6,7 @@ import Foundation
 /// pressed and interruptions nobody caused arrive too (docs/NATIVE_AUDIO.md §5.2). This tells them
 /// from real ones. It only decides; `NativePlayback` acts. `scripts/tests/swift-checks` runs it on
 /// the Mac.
-struct PlayIntent {
+nonisolated struct PlayIntent {
     /// Raw values are the page's media-session action names.
     enum Button: String {
         case play, pause, toggle

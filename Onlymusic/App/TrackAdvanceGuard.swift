@@ -7,7 +7,7 @@ import Foundation
 ///
 /// Only decides; `WebFallbackRemoteControl` acts on it. `scripts/tests/swift-checks` runs it on
 /// the Mac.
-struct TrackAdvanceGuard {
+nonisolated struct TrackAdvanceGuard {
     enum Action { case none, play, next, giveUp }
 
     struct Decision: Equatable {

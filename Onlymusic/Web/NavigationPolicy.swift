@@ -2,7 +2,7 @@ import Foundation
 
 /// Where a link may go (docs/ARCHITECTURE.md §3). No WebKit, so `scripts/tests/swift-checks` runs
 /// it on the Mac.
-enum NavigationPolicy {
+nonisolated enum NavigationPolicy {
     enum Decision: Equatable {
         /// Let the web view carry on.
         case allow

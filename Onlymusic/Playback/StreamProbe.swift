@@ -3,7 +3,7 @@ import Foundation
 /// The stream test in the diagnostics sheet (docs/NATIVE_AUDIO.md, N0): what the page was offered
 /// and what the app can get for the same track. Results never hold stream addresses, IP addresses
 /// or visitor IDs.
-enum StreamProbe {
+nonisolated enum StreamProbe {
     /// What the page's own player was offered (`music.js` streamProbe).
     struct Page: Decodable, Equatable {
         let videoId: String

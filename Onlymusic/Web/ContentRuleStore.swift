@@ -2,42 +2,34 @@ import Foundation
 import WebKit
 
 /// Compiles and caches the bundled ad-blocking content rule list (docs/ARCHITECTURE.md §6).
-/// Compilation is asynchronous and its completion may run on any queue: callers must hop
-/// to the main actor before touching the web view configuration.
 enum ContentRuleStore {
     /// Bump the suffix whenever `adblock-rules.json` changes: the store returns the
     /// previously compiled list for an identifier that already exists.
     static let identifier = "onlymusic-adblock-rules-v1"
     static let resourceName = "adblock-rules"
 
-    /// Loads (or compiles and caches) the rule list. The completion receives the list —
-    /// `nil` if the resource is missing or compilation failed — and the number of rules
-    /// in the bundled rule file.
-    static func load(completion: @escaping (WKContentRuleList?, Int) -> Void) {
+    /// Loads (or compiles and caches) the rule list. `list` is `nil` if the resource is missing or
+    /// compilation failed; `ruleCount` is the number of rules in the bundled file.
+    static func load() async -> (list: WKContentRuleList?, ruleCount: Int) {
         let bundled = encodedRules()
-
         guard let store = WKContentRuleListStore.default() else {
             NSLog("[Onlymusic] content rule store unavailable")
-            completion(nil, bundled.count)
-            return
+            return (nil, bundled.count)
         }
-
-        store.lookUpContentRuleList(forIdentifier: identifier) { cached, _ in
-            if let cached {
-                completion(cached, bundled.count)
-                return
-            }
-            guard let encoded = bundled.encoded else {
-                NSLog("[Onlymusic] content rules resource missing: \(resourceName).json")
-                completion(nil, 0)
-                return
-            }
-            store.compileContentRuleList(forIdentifier: identifier, encodedContentRuleList: encoded) { list, error in
-                if let error {
-                    NSLog("[Onlymusic] content rule compile failed: \(error.localizedDescription)")
-                }
-                completion(list, bundled.count)
-            }
+        // Throws if there is no compiled list yet.
+        if let cached = try? await store.contentRuleList(forIdentifier: identifier) {
+            return (cached, bundled.count)
+        }
+        guard let encoded = bundled.encoded else {
+            NSLog("[Onlymusic] content rules resource missing: \(resourceName).json")
+            return (nil, 0)
+        }
+        do {
+            let list = try await store.compileContentRuleList(forIdentifier: identifier, encodedContentRuleList: encoded)
+            return (list, bundled.count)
+        } catch {
+            NSLog("[Onlymusic] content rule compile failed: \(error.localizedDescription)")
+            return (nil, bundled.count)
         }
     }
 

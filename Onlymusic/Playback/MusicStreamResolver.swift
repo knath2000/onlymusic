@@ -3,7 +3,7 @@ import Foundation
 /// Finds an audio stream AVPlayer can open for a track. One attempt, no retries. Used by
 /// `NativePlayback` and the stream test. No UIKit or WebKit, so `scripts/tests/swift-checks` runs
 /// it on the Mac.
-enum MusicStreamResolver {
+nonisolated enum MusicStreamResolver {
     enum Outcome: String {
         case ok, bot, http403, http429, other, error
     }
@@ -69,7 +69,7 @@ enum MusicStreamResolver {
     /// The request Onlyu's native player uses: one `IOS_PRODUCER` call without cookies or
     /// account data, then one fetch of the playlist it names. `audio` is the address of the
     /// audio-only playlist for the player. It must not be logged or stored.
-    static func resolve(videoId: String) async -> (answer: Answer, audio: URL?) {
+    @concurrent static func resolve(videoId: String) async -> (answer: Answer, audio: URL?) {
         let started = Date()
         let metrics = Metrics()
         var result: Answer

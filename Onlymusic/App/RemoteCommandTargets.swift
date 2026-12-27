@@ -27,9 +27,10 @@ final class RemoteCommandTargets {
         UIApplication.shared.beginReceivingRemoteControlEvents()
         let center = MPRemoteCommandCenter.shared()
         let handlers = handlers
+        // iOS may call the targets on any thread, so they only pass the press on to the main actor.
         func add(_ command: MPRemoteCommand, _ action: @escaping @MainActor () -> Void) {
             command.isEnabled = true
-            tokens.append((command, command.addTarget { _ in
+            tokens.append((command, command.addTarget { @Sendable _ in
                 Task { @MainActor in action() }
                 return .success
             }))
@@ -41,7 +42,7 @@ final class RemoteCommandTargets {
         add(center.previousTrackCommand, handlers.previous)
         let seekCommand = center.changePlaybackPositionCommand
         seekCommand.isEnabled = true
-        tokens.append((seekCommand, seekCommand.addTarget { event in
+        tokens.append((seekCommand, seekCommand.addTarget { @Sendable event in
             guard let seek = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
             let position = seek.positionTime
             Task { @MainActor in handlers.seek(position) }

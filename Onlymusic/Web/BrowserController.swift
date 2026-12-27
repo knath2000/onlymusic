@@ -96,17 +96,16 @@ final class BrowserController: NSObject {
 
     /// Compiles/loads the ad-blocking rule list first, then loads YouTube Music's mobile web app.
     private func loadStartPage() {
-        ContentRuleStore.load { [weak self] ruleList, ruleCount in
-            Task { @MainActor in
-                guard let self else { return }
-                if let ruleList {
-                    self.webView.configuration.userContentController.add(ruleList)
-                    self.diagnostics.setContentRules(.active(ruleCount: ruleCount))
-                } else {
-                    self.diagnostics.setContentRules(.failed)
-                }
-                self.webView.load(URLRequest(url: Self.startURL))
+        Task { [weak self] in
+            let (ruleList, ruleCount) = await ContentRuleStore.load()
+            guard let self else { return }
+            if let ruleList {
+                self.webView.configuration.userContentController.add(ruleList)
+                self.diagnostics.setContentRules(.active(ruleCount: ruleCount))
+            } else {
+                self.diagnostics.setContentRules(.failed)
             }
+            self.webView.load(URLRequest(url: Self.startURL))
         }
     }
 
@@ -167,7 +166,8 @@ final class BrowserController: NSObject {
         offlineView.onRetry = { [weak self] in self?.retryFailedLoad() }
         rootView.addSubview(offlineView)
 
-        pathMonitor.pathUpdateHandler = { [weak self] path in
+        // Called on the monitor's own queue.
+        pathMonitor.pathUpdateHandler = { @Sendable [weak self] path in
             guard path.status == .satisfied else { return }
             Task { @MainActor in
                 guard let self, !self.offlineView.isHidden else { return }
@@ -221,9 +221,11 @@ final class BrowserController: NSObject {
 // MARK: - WKNavigationDelegate
 
 extension BrowserController: WKNavigationDelegate {
+    /// The handler's type must match WebKit's exactly. If it only nearly matches, this compiles but
+    /// is never called.
     func webView(_ webView: WKWebView,
                  decidePolicyFor navigationAction: WKNavigationAction,
-                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+                 decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void) {
         guard let url = navigationAction.request.url, url.scheme != nil else {
             decisionHandler(.allow)
             return

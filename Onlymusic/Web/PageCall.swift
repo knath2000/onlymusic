@@ -3,7 +3,7 @@ import Foundation
 /// One call to a function an injected script put on `window` (docs/USERSCRIPTS.md §2 and §3).
 /// Arguments are encoded, so any text is safe to pass. No UIKit or WebKit, so
 /// `scripts/tests/swift-checks` runs it on the Mac.
-struct PageCall: Equatable {
+nonisolated struct PageCall: Equatable {
     enum Script: String {
         case background = "__onlymusicBg"
         case music = "__onlymusic"
@@ -48,7 +48,7 @@ struct PageCall: Equatable {
 
 // MARK: background.js
 
-extension PageCall {
+nonisolated extension PageCall {
     static let leaveForeground = PageCall(.background, "leaveForeground")
     static let enterForeground = PageCall(.background, "enterForeground")
     static let resume = PageCall(.background, "resume")
@@ -73,7 +73,7 @@ extension PageCall {
 
 // MARK: music.js
 
-extension PageCall {
+nonisolated extension PageCall {
     static let pause = PageCall(.music, "pause")
     static let currentTime = PageCall(.music, "currentTime")
     static let next = PageCall(.music, "remoteNext")
@@ -109,7 +109,7 @@ extension PageCall {
 // MARK: Answers
 
 /// `music.js` nowPlaying(): the page's track and clock.
-struct WebNowPlaying: Decodable {
+nonisolated struct WebNowPlaying: Decodable {
     let videoId: String
     let title: String
     let artist: String
@@ -126,7 +126,7 @@ struct WebNowPlaying: Decodable {
 }
 
 /// `music.js` loadedTrack().
-struct LoadedTrack: Decodable {
+nonisolated struct LoadedTrack: Decodable {
     let page: StreamProbe.Page
     let title: String
     let artist: String
