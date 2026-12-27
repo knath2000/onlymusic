@@ -13,8 +13,8 @@ enum BridgeMessage: Equatable {
     case stats(ScriptStats)
     /// The page started playing while native had the sound.
     case pagePlaying(videoId: String, untouched: Bool)
-    /// A media button reached the page while native had the sound.
-    case nativeCommand(action: String, time: Double)
+    /// A media button, or the page's player bar (`fromBar`), was used while native had the sound.
+    case nativeCommand(action: String, time: Double, fromBar: Bool)
     case unknown(type: String)
 
     init?(body: Any) {
@@ -45,7 +45,8 @@ enum BridgeMessage: Equatable {
         case "nativeCommand":
             self = .nativeCommand(
                 action: dictionary["action"] as? String ?? "",
-                time: (dictionary["time"] as? NSNumber)?.doubleValue ?? 0
+                time: (dictionary["time"] as? NSNumber)?.doubleValue ?? 0,
+                fromBar: (dictionary["bar"] as? NSNumber)?.boolValue ?? false
             )
         case "pagePlaying":
             self = .pagePlaying(

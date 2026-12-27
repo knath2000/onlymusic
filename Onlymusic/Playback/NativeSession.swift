@@ -14,6 +14,8 @@ final class NativeSession {
     var observations: [NSKeyValueObservation] = []
     var tickTask: Task<Void, Never>?
     var pausedAt = Date.distantPast
+    private var seekTarget: Double?
+    private var isSeeking = false
 
     init(track: LoadedTrack, player: AVPlayer, item: AVPlayerItem) {
         self.track = track
@@ -24,7 +26,8 @@ final class NativeSession {
     var videoId: String { track.page.videoId }
     /// Also true while it waits for data.
     var isPlaying: Bool { player.timeControlStatus != .paused }
-    var position: Double { Self.seconds(player.currentTime()) }
+    /// During a seek this is where it is going, so nothing shows the old position again.
+    var position: Double { seekTarget ?? Self.seconds(player.currentTime()) }
     var duration: Double { Self.seconds(item.duration) }
 
     var nowPlaying: LockScreenControls.NowPlaying {
@@ -37,10 +40,19 @@ final class NativeSession {
         player.play()
     }
 
+    /// One seek at a time: positions asked for meanwhile (a drag) replace each other, and the last
+    /// one is reached.
     func seek(to position: Double) async {
         guard position.isFinite else { return }
         let end = duration > 0 ? duration : .infinity
-        await player.seek(to: CMTime(playbackSeconds: min(position, end)))
+        seekTarget = max(0, min(position, end))
+        guard !isSeeking else { return }
+        isSeeking = true
+        while let target = seekTarget {
+            _ = await player.seek(to: CMTime(playbackSeconds: target))
+            if seekTarget == target { seekTarget = nil }
+        }
+        isSeeking = false
     }
 
     func end() {

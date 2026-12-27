@@ -98,6 +98,9 @@ struct DiagnosticsView: View {
     private var nativeSection: some View {
         Section {
             row("Playback owner", store.playbackOwner.rawValue)
+            if let connected = store.nativeBarConnected {
+                row("Player bar", connected ? "connected" : "not connected")
+            }
             Button(store.playbackOwner == .web ? "Play this track natively" : "Return to web player",
                    action: onToggleNative)
             if let note = store.nativeNote {
@@ -106,7 +109,7 @@ struct DiagnosticsView: View {
         } header: {
             Text("Native playback")
         } footer: {
-            Text("Plays only the current track with Apple's player, then goes back to the web player. The page's play button controls it, but the page looks paused meanwhile. YouTube's history won't include the part played natively.")
+            Text("Plays only the current track with Apple's player, then goes back to the web player. The page's player bar shows and controls it. YouTube's history won't include the part played natively.")
         }
     }
 

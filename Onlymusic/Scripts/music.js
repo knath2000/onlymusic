@@ -15,7 +15,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.5.0';
+  var VERSION = '0.6.0';
   var SCRIPT = 'music';
 
   function post(payload) {
@@ -72,17 +72,23 @@
     return null;
   }
 
+  // True during our own calls, so that the player bar's hooks (connectBar) let them through.
+  var ownCall = false;
+
   function callApi(names, args) {
     var p = playerApi();
     if (!p) { return false; }
-    for (var i = 0; i < names.length; i++) {
-      try {
-        if (typeof p[names[i]] === 'function') {
-          p[names[i]].apply(p, args || []);
-          return true;
-        }
-      } catch (e) { /* try the next API name */ }
-    }
+    ownCall = true;
+    try {
+      for (var i = 0; i < names.length; i++) {
+        try {
+          if (typeof p[names[i]] === 'function') {
+            p[names[i]].apply(p, args || []);
+            return true;
+          }
+        } catch (e) { /* try the next API name */ }
+      }
+    } finally { ownCall = false; }
     return false;
   }
 
@@ -374,7 +380,7 @@
   // ===========================================================================
 
   // While `active`, native owns the sound. background.js reads this and stands down.
-  var native = { active: false, playing: false, videoId: '', yieldedAt: 0 };
+  var native = { active: false, playing: false, videoId: '', yieldedAt: 0, time: 0 };
   var HOLD_TICK_MS = 100;
   var HOLD_STEADY_MS = 500;
   var HOLD_LIMIT_MS = 2000;
@@ -413,11 +419,88 @@
     });
   }
 
+  // YouTube Music draws its player bar from the paused page, so while native is active the bar is
+  // told native's state, and its buttons and slider are passed on to native. Internal to the page:
+  // if any of it is missing the bar stays as the page draws it, and native isn't affected.
+  var BAR_SELECTOR = 'ytmusic-player-controls, ytmusic-player-bar';
+  var BAR_ACTIONS = { playVideo: 'play', pauseVideo: 'pause', seekTo: 'seekto' };
+  var barHooks = [];
+
+  function playerBars() {
+    var found = [];
+    // The full player holds a hidden mini player bar of its own, so there are two of those.
+    Array.prototype.forEach.call(document.querySelectorAll(BAR_SELECTOR), function (element) {
+      try {
+        var control = element.polymerController || element;
+        if (control.playerApi && typeof control.onVideoProgress === 'function' &&
+            typeof element.dispatch === 'function') { found.push({ element: element, control: control }); }
+      } catch (e) { /* not this one */ }
+    });
+    return found;
+  }
+
+  function ownsLoadedTrack() {
+    return native.active && state().videoId === native.videoId;
+  }
+
+  /** The bar's play, pause and seek go to native; for another track they reach the page. */
+  function connectBar(target) {
+    if (barHooks.some(function (hook) { return hook.target === target; })) { return; }
+    Object.keys(BAR_ACTIONS).forEach(function (name) {
+      var original = target[name];
+      if (typeof original !== 'function') { return; }
+      var replacement = function (time) {
+        if (ownCall || !ownsLoadedTrack()) { return original.apply(target, arguments); }
+        var action = BAR_ACTIONS[name];
+        if (action === 'seekto') {
+          if (!isFinite(Number(time))) { return undefined; }
+          native.time = Math.max(0, Number(time));
+        }
+        post({ type: 'nativeCommand', action: action, time: action === 'seekto' ? native.time : 0, bar: true });
+        if (action === 'seekto') { showNativeInBar(); }
+        return undefined;
+      };
+      target[name] = replacement;
+      barHooks.push({ target: target, name: name, original: original, replacement: replacement });
+    });
+  }
+
+  function disconnectBar() {
+    barHooks.forEach(function (hook) {
+      if (hook.target[hook.name] === hook.replacement) { hook.target[hook.name] = hook.original; }
+    });
+    barHooks = [];
+  }
+
+  function drawBar(bars, playing, time) {
+    var drawn = false;
+    bars.forEach(function (bar) {
+      try {
+        if (bar.control.playing !== playing) { bar.element.dispatch({ type: 'SET_IS_PLAYING', payload: playing }); }
+        // Leaves the slider alone while it is being dragged.
+        bar.control.onVideoProgress(time);
+        drawn = true;
+      } catch (e) { /* the other bar may still work */ }
+    });
+    return drawn;
+  }
+
+  /** False if the bar couldn't be connected. */
+  function showNativeInBar() {
+    if (!ownsLoadedTrack()) { return false; }
+    var bars = playerBars();
+    try { bars.forEach(function (bar) { connectBar(bar.control.playerApi); }); } catch (e) { return false; }
+    return drawBar(bars, native.playing, native.time);
+  }
+
   function endNative() {
     stopHold();
     native.active = false;
     native.playing = false;
+    disconnectBar();
     routeCommands(false);
+    var v = currentVideo();
+    if (v) { drawBar(playerBars(), !v.paused && !v.ended, Number(v.currentTime) || 0); }
   }
 
   function adShowing() {
@@ -449,21 +532,29 @@
     native.playing = true;
     native.videoId = videoId;
     native.yieldedAt = s.currentTime;
+    native.time = s.currentTime;
     routeCommands(true);
     bg.remotePause();
+    showNativeInBar();
     return JSON.stringify({ time: s.currentTime, artwork: artworkURL() });
   };
 
-  api.setNativePlaying = function (playing) {
+  /** Native's state, about once a second. True if the page's player bar shows it. */
+  api.updateNative = function (playing, time) {
+    if (!native.active) { return false; }
     native.playing = !!playing;
-    return true;
+    if (time !== null && isFinite(Number(time))) { native.time = Math.max(0, Number(time)); }
+    return showNativeInBar();
   };
 
   /** Native is done. `time` null leaves the page's own position alone. */
   api.resumeFromNative = function (videoId, time, playing) {
     endNative();
     if (state().videoId !== videoId) { return false; }
-    if (time !== null) { api.seek(time); }
+    if (time !== null) {
+      api.seek(time);
+      drawBar(playerBars(), false, time);
+    }
     var bg = window.__onlymusicBg;
     if (playing && bg && typeof bg.remotePlay === 'function') { return bg.remotePlay(); }
     return true;
@@ -489,6 +580,12 @@
       holdPage();
     }
     reportPagePlaying(untouched);
+  }, true);
+
+  // The page redraws its bar as paused when its own player pauses.
+  document.addEventListener('pause', function (event) {
+    if (!native.active || !event || event.target !== currentVideo()) { return; }
+    setTimeout(showNativeInBar, 50);
   }, true);
 
   function reportPagePlaying(untouched) {

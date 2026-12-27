@@ -310,8 +310,8 @@ extension BrowserController: WKScriptMessageHandler {
         if case let .pagePlaying(videoId, untouched) = bridgeMessage, message.frameInfo.isMainFrame {
             native.pageStarted(videoId: videoId, untouched: untouched)
         }
-        if case let .nativeCommand(action, time) = bridgeMessage, message.frameInfo.isMainFrame {
-            native.pageCommand(action, time: time)
+        if case let .nativeCommand(action, time, fromBar) = bridgeMessage, message.frameInfo.isMainFrame {
+            native.pageCommand(action, time: time, fromBar: fromBar)
         }
         diagnostics.record(bridgeMessage)
     }

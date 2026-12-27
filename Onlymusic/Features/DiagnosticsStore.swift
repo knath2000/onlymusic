@@ -42,6 +42,8 @@ final class DiagnosticsStore: ObservableObject {
     /// Which player has the sound, and why native last didn't (set by `NativePlayback`).
     @Published var playbackOwner = PlaybackOwner.web
     @Published var nativeNote: String?
+    /// Whether the page's player bar shows and controls native. `nil` while the page has the sound.
+    @Published var nativeBarConnected: Bool?
 
     /// Native stream test results, oldest first. Lost when the app closes.
     @Published private(set) var streamProbes: [StreamProbe.Result] = []
@@ -173,6 +175,7 @@ final class DiagnosticsStore: ObservableObject {
         lines.append("Page loads finished: \(pageFinishedCount)")
         lines.append("Current URL: \(currentURL ?? "-")")
         lines.append("Playback owner: \(playbackOwner.rawValue)" + (nativeNote.map { " (last: \($0))" } ?? ""))
+        if let nativeBarConnected { lines.append("Player bar: \(nativeBarConnected ? "connected" : "not connected") to native") }
         lines.append("Last navigation event: \(lastNavigationURL ?? "-")")
         lines.append("")
         lines.append("Scripts:")

@@ -24,6 +24,16 @@ func checkPlayIntent() {
     expect(intent.press(.toggle, from: .app, isPlaying: false, at: at(10)) == .play, "both ways")
     expect(intent.press(.seek, from: .page, isPlaying: true, at: at(12)) == .seek, "seek")
 
+    // The page's player bar shows native's state, so it means what it says, at any time.
+    intent = started()
+    expect(intent.press(.pause, from: .bar, isPlaying: true, at: at(0.3)) == .pause, "the bar's pause counts as native starts")
+    expect(intent.press(.pause, from: .bar, isPlaying: false, at: at(1)) == .pause, "pause never plays")
+    expect(intent.press(.play, from: .bar, isPlaying: false, at: at(5)) == .play, "play")
+    expect(intent.press(.play, from: .bar, isPlaying: true, at: at(6)) == .play, "play never pauses")
+    expect(intent.press(.seek, from: .bar, isPlaying: false, at: at(7)) == .seek && intent.wantsPlaying, "seek changes nothing else")
+    _ = intent.interruptionBegan(at: at(60))
+    expect(intent.press(.play, from: .bar, isPlaying: false, at: at(61)) == .play, "and works during a call")
+
     // One press can arrive both ways.
     intent = started()
     expect(intent.press(.pause, from: .app, isPlaying: true, at: at(5)) == .pause, "through the app")

@@ -13,6 +13,7 @@ func checkPageCalls() {
     };
     window.__onlymusic = {
       restore: function () { got = Array.prototype.slice.call(arguments); return true; },
+      updateNative: function () { got = Array.prototype.slice.call(arguments); return true; },
       resumeFromNative: function () { got = Array.prototype.slice.call(arguments); return true; }
     };
     """)
@@ -32,6 +33,8 @@ func checkPageCalls() {
     expect(arguments()[2] as? Bool == false, "a flag arrives")
     _ = run(.resumeFromNative(videoId: "x", time: nil, playing: true))
     expect(arguments()[1] is NSNull, "no time")
+    _ = run(.updateNative(playing: true, time: 7.5))
+    expect(arguments()[0] as? Bool == true && arguments()[1] as? Double == 7.5, "native's state arrives")
 
     expect(run(.isPlaying).isNull, "a function that throws")
     expect(run(.hasTrack).isNull, "a function that answers nothing")

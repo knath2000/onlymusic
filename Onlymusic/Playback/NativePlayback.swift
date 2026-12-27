@@ -67,6 +67,7 @@ final class NativePlayback {
             self.contestedUntil = Date().addingTimeInterval(8)
             self.reclaimControls()
         }
+        appObservers.add(UIApplication.didBecomeActiveNotification) { [weak self] _ in self?.showInPage() }
     }
 
     /// True while native owns the sound, playing or paused.
@@ -147,6 +148,7 @@ final class NativePlayback {
         session.play()
         player.seek(to: CMTime(playbackSeconds: handover.time), toleranceBefore: .zero, toleranceAfter: .zero) { @Sendable _ in }
         publish()
+        showInPage()
         startTicking(session)
         log("started at \(Self.text(handover.time))s after \(Int(Date().timeIntervalSince(attempt.startedAt) * 1000)) ms " +
             "session=\(PlaybackAudioSession.statusText())")
@@ -178,10 +180,26 @@ final class NativePlayback {
         if let session { lockScreen.publish(session.nowPlaying) }
     }
 
-    /// A media button that reached WebKit. `action` is the page's name for it.
-    func pageCommand(_ action: String, time: Double) {
+    /// Shows native's state in the page's player bar, which would otherwise show the paused page.
+    private func showInPage() {
+        guard let session else { return }
+        let call = PageCall.updateNative(playing: session.isPlaying, time: session.position)
+        Task { [weak self] in
+            guard let self else { return }
+            let connected = await self.page.ask(call)
+            // Off screen the page may not answer, and nobody sees its bar.
+            guard session === self.session, UIApplication.shared.applicationState == .active,
+                  connected != self.diagnostics.nativeBarConnected else { return }
+            self.diagnostics.nativeBarConnected = connected
+            self.log(connected ? "player bar connected" : "player bar not connected: it shows the paused page",
+                     level: connected ? .info : .warn)
+        }
+    }
+
+    /// A media button that reached WebKit, or the page's player bar. `action` is the page's name for it.
+    func pageCommand(_ action: String, time: Double, fromBar: Bool) {
         guard let button = PlayIntent.Button(rawValue: action) else { return }
-        press(button, time: time, from: .page)
+        press(button, time: time, from: fromBar ? .bar : .page)
     }
 
     private func press(_ button: PlayIntent.Button, time: Double = 0, from source: PlayIntent.Source) {
@@ -202,7 +220,9 @@ final class NativePlayback {
         case .seek:
             Task { [weak self] in
                 await session.seek(to: time)
-                if let self, session === self.session { self.publish() }
+                guard let self, session === self.session else { return }
+                self.publish()
+                self.showInPage()
             }
         case .next: finish("next", .skip(forward: true))
         case .previous: finish("previous", .skip(forward: false))
@@ -290,6 +310,7 @@ final class NativePlayback {
         session?.end()
         releasedAt = Date()
         lockScreen.remove()
+        diagnostics.nativeBarConnected = nil
         state = .idle
     }
 
@@ -334,9 +355,8 @@ final class NativePlayback {
 
     private func controlChanged(_ session: NativeSession) {
         if !session.isPlaying { session.pausedAt = Date() }
-        let playing = session.isPlaying
-        Task { await page.ask(.setNativePlaying(playing)) }
         publish()
+        showInPage()
     }
 
     private func interrupted(_ session: NativeSession, _ note: Notification) {
@@ -396,6 +416,7 @@ final class NativePlayback {
                     self.awake.begin()
                 }
                 lastPosition = position
+                if UIApplication.shared.applicationState == .active { self.showInPage() }
                 count += 1
                 if count % 10 == 0 || Date() < self.contestedUntil {
                     // WebKit can take the buttons and Now Playing away.

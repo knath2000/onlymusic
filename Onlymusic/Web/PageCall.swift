@@ -92,8 +92,9 @@ nonisolated extension PageCall {
         PageCall(.music, "yieldToNative", .text(videoId))
     }
 
-    static func setNativePlaying(_ playing: Bool) -> PageCall {
-        PageCall(.music, "setNativePlaying", .flag(playing))
+    /// Answers whether the page's player bar shows it.
+    static func updateNative(playing: Bool, time: Double) -> PageCall {
+        PageCall(.music, "updateNative", .flag(playing), .number(max(0, time)))
     }
 
     /// Without a `time` the page keeps its own position.

@@ -70,6 +70,15 @@ const video = {
   pause() {},
 };
 
+// YouTube Music's full and mini player bars, in page order; absent until a test puts them there.
+let bars = [];
+const store = { playing: false };
+const makeBar = (barApi) => {
+  const control = { playerApi: barApi, time: 0, dragging: false, get playing() { return store.playing; },
+    onVideoProgress(time) { if (!this.dragging) { this.time = time; } } };
+  return { polymerController: control, dispatch(action) { if (action.type === 'SET_IS_PLAYING') { store.playing = action.payload; } } };
+};
+
 const document = {
   readyState: 'complete',
   documentElement: {},
@@ -80,6 +89,7 @@ const document = {
     return null;
   },
   querySelectorAll(sel) {
+    if (sel.includes('ytmusic-player-controls')) return bars;
     if (sel.includes('ytmusic-you-there-renderer')) return [dialog, ...extraDialogs];
     return [];
   },
@@ -101,7 +111,7 @@ Object.defineProperty(globalThis, 'navigator', {
 const code = fs.readFileSync(process.argv[2], 'utf8');
 vm.runInThisContext(code, { filename: 'music.js' });
 
-assert.ok(messages.some((m) => m.type === 'scriptInstalled' && m.script === 'music' && m.version === '0.5.0'), 'scriptInstalled posted');
+assert.ok(messages.some((m) => m.type === 'scriptInstalled' && m.script === 'music' && m.version === '0.6.0'), 'scriptInstalled posted');
 const api = window.__onlymusic;
 assert.ok(api, 'api global set');
 assert.equal(api.hasPlayerApi(), true, 'playerApi found');
@@ -230,7 +240,7 @@ assert.equal(handlers.play, pagePlayHandler, 'untouched while the page has the s
 assert.equal(JSON.parse(api.yieldToNative(ID)).time, 42.5);
 assert.deepEqual([handoff.active(), handoff.isPlaying(), bgCalls.pop()], [true, true, 'pause']);
 assert.equal(api.yieldToNative(ID), '', 'only one hand-over at a time');
-api.setNativePlaying(false);
+assert.equal(api.updateNative(false, 50), false, 'no player bar to show it in');
 assert.equal(handoff.isPlaying(), false);
 
 pagePlays({});
@@ -314,6 +324,92 @@ api.yieldToNative(ID);
 const nextBefore = calls.nextVideo;
 assert.equal(api.skipFromNative(true), true);
 assert.deepEqual([handoff.active(), calls.nextVideo, bgCalls.pop()], [false, nextBefore + 1, 'skip']);
+
+// The page's player bar shows native and controls it.
+const barCalls = [];
+const makeBarApi = () => ({
+  playVideo() { barCalls.push('play'); },
+  pauseVideo() { barCalls.push('pause'); },
+  seekTo(t) { barCalls.push(t); },
+});
+const barApi = makeBarApi();
+const barOriginals = { ...barApi };
+// The first mini bar is a hidden one inside the full player.
+const [, full, mini] = bars = [makeBar(barApi), makeBar(barApi), makeBar(barApi)];
+assert.equal(api.updateNative(true, 9), false, 'nothing to show while the page has the sound');
+assert.deepEqual([store.playing, full.polymerController.time], [false, 0]);
+const sent = () => commands().length;
+let before0 = sent();
+barApi.pauseVideo();
+assert.deepEqual([barCalls.pop(), sent()], ['pause', before0], 'the bar is untouched while the page has the sound');
+
+video.paused = true;
+api.yieldToNative(ID);
+assert.deepEqual([store.playing, ...bars.map((bar) => bar.polymerController.time)], [true, 42.5, 42.5, 42.5], 'shown at once, in every bar');
+assert.equal(api.updateNative(true, 61.2), true);
+assert.deepEqual([full.polymerController.time, mini.polymerController.time], [61.2, 61.2]);
+store.playing = false;
+listeners.pause.forEach((fn) => fn({ target: video }));
+await wait(100);
+assert.equal(store.playing, true, "the page's own pause doesn't stay in the bar");
+api.updateNative(true, null);
+assert.equal(full.polymerController.time, 61.2, 'an unknown position changes nothing');
+
+barApi.pauseVideo();
+assert.deepEqual(commands().pop(), { type: 'nativeCommand', action: 'pause', time: 0, bar: true });
+barApi.playVideo();
+assert.deepEqual(commands().pop(), { type: 'nativeCommand', action: 'play', time: 0, bar: true });
+barApi.seekTo(120, true);
+assert.deepEqual(commands().pop(), { type: 'nativeCommand', action: 'seekto', time: 120, bar: true });
+assert.equal(full.polymerController.time, 120, 'the target shows at once');
+before0 = sent();
+barApi.seekTo(NaN);
+assert.equal(sent(), before0);
+assert.deepEqual(barCalls, [], 'the page itself never moved');
+full.polymerController.dragging = true;
+api.updateNative(true, 125);
+assert.deepEqual([full.polymerController.time, mini.polymerController.time], [120, 125], 'a drag is left alone');
+full.polymerController.dragging = false;
+api.updateNative(false, 126);
+assert.equal(store.playing, false, 'paused natively');
+
+// Another track is the page's business.
+playerApi.getVideoData = () => ({ video_id: 'another1234' });
+assert.equal(api.updateNative(true, 130), false);
+assert.deepEqual([store.playing, full.polymerController.time], [false, 126]);
+barApi.playVideo();
+assert.deepEqual([barCalls.pop(), sent()], ['play', before0]);
+playerApi.getVideoData = sameTrack;
+
+// Every way back gives the bar its own calls and state again.
+const restored = () => ['playVideo', 'pauseVideo', 'seekTo'].every((name) => barApi[name] === barOriginals[name]);
+for (const [name, back] of [['resume', () => api.resumeFromNative(ID, 70, false)], ['page position', () => api.resumeFromNative(ID, null, true)],
+  ['next', () => api.skipFromNative(true)], ['another track', () => api.resumeFromNative('another1234', 5, true)]]) {
+  if (!handoff.active()) { api.yieldToNative(ID); }
+  assert.equal(restored(), false, name);
+  back();
+  assert.deepEqual([restored(), store.playing], [true, false], name);
+}
+
+// Where the bar uses the same player object as we do, our own calls still reach the page.
+bars = [makeBar(playerApi)];
+api.yieldToNative(ID);
+before0 = sent();
+const ownPauses = calls.pauseVideo;
+api.pause();
+assert.deepEqual([calls.pauseVideo, sent()], [ownPauses + 1, before0], 'our pause is not a press');
+playerApi.pauseVideo();
+assert.deepEqual([calls.pauseVideo, commands().pop().action], [ownPauses + 1, 'pause'], 'the bar is');
+api.resumeFromNative(ID, 80, true);
+assert.equal(calls.seekTo, 80, 'the page got its own calls back before it was moved');
+
+// A changed page: native carries on, and the bar is reported as not connected.
+bars = [{ polymerController: {} }];
+api.yieldToNative(ID);
+assert.deepEqual([handoff.active(), api.updateNative(true, 5)], [true, false]);
+api.resumeFromNative(ID, 5, false);
+bars = [];
+video.paused = false;
 
 // The idle prompt is clicked by its affirmative button on the next sweep.
 await new Promise((resolve) => setTimeout(resolve, 2300));

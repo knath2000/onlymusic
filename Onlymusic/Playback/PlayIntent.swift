@@ -19,8 +19,13 @@ nonisolated struct PlayIntent {
         /// WebKit's media-button handlers. They say "play" or "pause" from what WebKit believes
         /// about the page, not from native's state, so either one just means a press.
         case page
+        /// The page's player bar, which shows native's state: always a press, and means what it says.
+        case bar
         /// The play button shown in the page.
         case tap
+
+        /// Says play or pause from native's own state.
+        fileprivate var isExact: Bool { self == .app || self == .bar }
     }
 
     enum Response: Equatable {
@@ -67,8 +72,8 @@ nonisolated struct PlayIntent {
         case .previous: return .previous
         case .toggle: return want(!isPlaying)
         // The page may just have taken the sound for a moment, so `isPlaying` can't be used.
-        case .play: return want(source == .app || !wantsPlaying)
-        case .pause: return want(source != .app && !wantsPlaying)
+        case .play: return want(source.isExact || !wantsPlaying)
+        case .pause: return want(!source.isExact && !wantsPlaying)
         }
     }
 
