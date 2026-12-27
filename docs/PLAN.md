@@ -148,8 +148,8 @@ ads; diagnostics stats confirm pruning.
 See [NATIVE_AUDIO.md](NATIVE_AUDIO.md) for components, stream facts and acceptance criteria.
 
 - N0 resolver probe (diagnostics only). ✅ Build 2; streams found on the iPhone.
-- N1 one track on request (`NativePlayback`) with web fallback. 🔶 Build 5 works on the iPhone; some checks
-  are open (NATIVE_AUDIO.md §5.2, TESTING.md pass 4).
+- N1 one track on request (`NativePlayback`) with web fallback. 🔶 Build 6 works on the iPhone; some checks
+  are open (NATIVE_AUDIO.md §5.2, TESTING.md pass 5).
 - N2 Stage A handoff that survives locked auto-advance (next track preloaded).
 - N3 Stage B native-primary with YTM queue mirror and UI transport.
 - N4 play-history reporting + Premium 256 kbps solver (optional).

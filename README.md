@@ -14,10 +14,10 @@ It is a **music-only sibling** of [Onlyu](../onlyu), which wraps `m.youtube.com`
 | --- | --- | --- |
 | 0 | Project scaffold, donor port, docs | ✅ done (v0.1.0, build 1): unsigned build succeeds, all four script harnesses pass |
 | 1 | Device setup, sign-in, diagnostics, YTM page load | ✅ installed on the paired iPhone 2026-12-22 (`com.knath88.onlymusic`); first use confirmed by user: “seems to work great so far” |
-| 2 | Background audio + lock-screen remote (play/pause/seek/next/previous, artwork) | 🟡 implemented (forked from Onlyu, YTM metadata + next/prev added); first device pass positive, detailed checklist in `docs/TESTING.md` §2 still to be recorded |
+| 2 | Background audio + lock-screen remote (play/pause/seek/next/previous, artwork) | 🟡 implemented (forked from Onlyu, YTM metadata + next/prev added); device passes positive, latest on build 6 (2026-12-26); detailed checklist in `docs/TESTING.md` §2 still to be recorded |
 | 3 | Ad blocking on a free account (player-response pruning + rules + cleanup) | 🟡 implemented (forked; YTM keys/prompts added); first device pass positive, free-account ad verification in `docs/TESTING.md` §3 still to be recorded |
 | 4 | YTM cleanup and polish (promo banners, sleep timer, diagnostics, app icon) | 🟡 cleanup and edge-to-edge neon app icon implemented; sleep timer planned |
-| 5 | Native AVPlayer / gapless playback | 🔶 one track on request, from the diagnostics sheet (build 5); gapless not started — see [docs/NATIVE_AUDIO.md](docs/NATIVE_AUDIO.md) |
+| 5 | Native AVPlayer / gapless playback | 🔶 one track on request, from the diagnostics sheet (build 6); gapless not started — see [docs/NATIVE_AUDIO.md](docs/NATIVE_AUDIO.md) |
 
 ## How it works
 

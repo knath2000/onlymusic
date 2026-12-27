@@ -263,8 +263,9 @@ draw the lock-screen play buttons (same with the previous commit), but they work
 Build 6 restructured this code with no intended change in behaviour. In the simulator YouTube refused
 the stream (`result=bot`), and the web player kept playing as intended. The player was therefore
 tested with a local test tone in place of the stream: start, page button, lock, pause/play/seek/next
-on the lock screen, track end while locked and both forced failures passed. A real stream on build 6
-has not been tested yet.
+on the lock screen, track end while locked and both forced failures passed. On the iPhone the user
+reported that a real track plays natively on build 6 (2026-12-26); no log was captured. Cellular and
+N1.4–N1.6 in TESTING.md are still open.
 
 Not covered: gapless, preloading, history and Premium quality. The audio segments carry no visible
 trimming information, so N2 must measure whether gaps are inaudible.

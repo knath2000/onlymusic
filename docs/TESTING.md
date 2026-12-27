@@ -90,15 +90,25 @@ Record pass/fail and the diagnostics snapshot (`Copy diagnostics`) for any failu
 | N1.2c, N1.3 | Return to web and lock; lock-screen controls | Pass (user); not visible in the copied log |
 | N1.4–N1.6 | Next/track end, headphones, calls, more songs, cellular, next day | Not reported yet |
 
-### 2026-12-26 — build 6 (restructuring, Swift 6): **not yet tested on the iPhone**
+### 2026-12-26 — pass 5 (build 6: restructuring, Swift 6)
 
 - **Change:** same behaviour intended, new structure (ARCHITECTURE §10), Swift 6 mode;
   background v0.6.1, music v0.5.0.
 - **Verification:** `scripts/test-scripts.sh`, `scripts/build.sh` and a Release build pass.
 - **Simulator** (signed out): web playback and lock-screen buttons; native playback with a local test
   tone (NATIVE_AUDIO §5.2); external and other-app links; the offline view. All pass.
-- **Needs the iPhone:** the lock gap (R1), headphones, calls and Siri, going offline and back, a real
-  native stream, cellular. Run §2 and §5.2, starting with 2.1 and N1.1.
+- **Device checks:** the user reported that all four pass on the iPhone (no log or diagnostics
+  snapshot captured):
+
+| # | Step | Result |
+| --- | --- | --- |
+| 1 | Web player: play, lock; no gap (R1, 2.1, N1.1) | Pass (user) |
+| 2 | Lock-screen buttons work; a track changes while locked | Pass (user) |
+| 3 | Headphones out, a phone call, airplane mode on and off | Pass (user) |
+| 4 | Native playback of a real track | Pass (user); network not stated |
+
+- **Not reported yet:** Siri, a long locked run, cellular, and the native checks N1.4–N1.6 (next and
+  track end, headphones and calls during native playback, more songs, next day).
 
 ---
 
@@ -117,7 +127,8 @@ Record pass/fail and the diagnostics snapshot (`Copy diagnostics`) for any failu
 
 ## 2. Background playback and lock-screen remote (Phase 2)
 
-Run with Console.app or `log stream` open on process `Onlymusic` (see SETUP.md).
+Run with Console.app or `log stream` open on process `Onlymusic` (see SETUP.md). Build 6 passed the
+short check in pass 5; the rows below are not recorded one by one.
 
 | # | Step | Expected | Log / diagnostics evidence |
 | --- | --- | --- | --- |
@@ -196,6 +207,9 @@ runs count towards N0.1–N0.3.
 Build 3, iPhone, 2026-12-26, home Wi-Fi IPv6: stream found 3 of 3 times (one song), but native paused
 within a second (stray command through the page) and the page's play button went back to web. Fixed in
 build 4.
+
+Build 6, iPhone, 2026-12-26: N1.1 and playing a real track natively pass (user, no log captured).
+N1.4–N1.6 are still open.
 
 | # | Check | Expected |
 | --- | --- | --- |
