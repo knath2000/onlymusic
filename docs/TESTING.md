@@ -73,10 +73,10 @@ Record pass/fail and the diagnostics snapshot (`Copy diagnostics`) for any failu
 | R9 | Launch in airplane mode, then reconnect: loads by itself | Pass |
 | R10 | Delete-playlist dialog on a throwaway playlist: nothing is clicked for you | Pass |
 
-### 2026-12-26 — pass 4 (native stream test and one native track; builds 2–4)
+### 2026-12-26 — pass 4 (native stream test and one native track; builds 2–5)
 
 - **Change:** native stream test (N0) and "Play this track natively" (N1), both only from the
-  diagnostics sheet; music v0.4.1, adblock v0.5.0. Web playback is still the default.
+  diagnostics sheet; music v0.4.2, adblock v0.5.0. Web playback is still the default.
 - **Verification:** `scripts/test-scripts.sh` (6 harnesses) and `scripts/build.sh` pass.
 - **Device checks** (home Wi-Fi, IPv6, VPN off): build 3 paused itself, fixed in build 4. On build 4
   the user reported that everything asked for works. The log agrees except for the page button:
@@ -86,7 +86,7 @@ Record pass/fail and the diagnostics snapshot (`Copy diagnostics`) for any failu
 | N0 | Stream found, no ads, no bot check | 5 of 5 requests, 2 different audio-only songs |
 | N1.1 | Web only: play, lock | Pass (user) |
 | N1.2a | Native keeps playing after it starts | Pass; log: `button pause via page … ignored, not a press` |
-| N1.2b | The page's button pauses and resumes native | **Known issue:** native paused, but the web player ran on (NATIVE_AUDIO §5.2) |
+| N1.2b | The page's button pauses and resumes native | Build 4: native paused, but the web player ran on. Fixed in build 5: pass (user, no log captured; NATIVE_AUDIO §5.2) |
 | N1.2c, N1.3 | Return to web and lock; lock-screen controls | Pass (user); not visible in the copied log |
 | N1.4–N1.6 | Next/track end, headphones, calls, more songs, cellular, next day | Not reported yet |
 
@@ -178,7 +178,7 @@ Read the results with the decision table in [NATIVE_AUDIO.md](NATIVE_AUDIO.md) �
 Results so far, 2026-12-26 (N0.1, 2 of 5): two audio-only songs, home Wi-Fi, IPv6: `app: result=ok`
 in 5 of 5 requests, no ads; page ciphered with ads.
 
-### 5.2 N1: play one track natively (build 4)
+### 5.2 N1: play one track natively (build 5)
 
 Diagnostics sheet → "Play this track natively". Each start also adds a stream-test line, so these
 runs count towards N0.1–N0.3.
@@ -191,7 +191,7 @@ build 4.
 | --- | --- | --- |
 | N1.1 | **Web playback only:** play, lock | No gap, controls as before (do this first) |
 | N1.2a | Start natively, wait 10 s | Keeps playing; the log shows any ignored command |
-| N1.2b | Close diagnostics, press the page's button twice | Pauses, then resumes; owner stays `native` |
+| N1.2b | Close diagnostics, press the page's button twice | Pauses, then resumes; owner stays `native`. The log may show `page paused again after N more tries`, never `the page would not pause` |
 | N1.2c | "Return to web player", then lock | Same position within about 1 s, never two sounds at once, no gap |
 | N1.3 | Lock during native playback; pause, play, seek | No gap. Buttons work at once; time and artwork are right within about 10 s |
 | N1.4 | Next on the lock screen; let a track end while locked | The web player continues with the next track |

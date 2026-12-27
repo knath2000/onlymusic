@@ -131,7 +131,7 @@ page load.
 
 ---
 
-## 3. `music.js` v0.4.1
+## 3. `music.js` v0.4.2
 
 - **Injection:** document start, top frame only. Only acts on `music.youtube.com`; elsewhere it
   only announces itself.
@@ -209,7 +209,8 @@ makes `background.js` stand down while native has the sound.
 While native is active, the page's media-button handlers (`navigator.mediaSession`) are replaced by
 ones that post `nativeCommand`, and restored after. If the page starts playing, it posts
 `pagePlaying`; where it handed over (its own play button) it first pauses itself again, and native gets
-the press.
+the press. WebKit can ignore that pause, so it is repeated until the page stays paused; after 2 s
+without success `pagePlaying` is posted with `untouched: false` and the page gets the sound back.
 
 ### 3.6 Failure modes
 

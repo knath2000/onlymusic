@@ -101,7 +101,7 @@ Object.defineProperty(globalThis, 'navigator', {
 const code = fs.readFileSync(process.argv[2], 'utf8');
 vm.runInThisContext(code, { filename: 'music.js' });
 
-assert.ok(messages.some((m) => m.type === 'scriptInstalled' && m.script === 'music' && m.version === '0.4.1'), 'scriptInstalled posted');
+assert.ok(messages.some((m) => m.type === 'scriptInstalled' && m.script === 'music' && m.version === '0.4.2'), 'scriptInstalled posted');
 const api = window.__onlymusic;
 assert.ok(api, 'api global set');
 assert.equal(api.hasPlayerApi(), true, 'playerApi found');
@@ -202,6 +202,43 @@ bgCalls.length = 0;
 pagePlays();
 assert.deepEqual(reports().pop(), { type: 'pagePlaying', videoId: ID, untouched: true });
 assert.deepEqual([handoff.active(), bgCalls.pop()], [true, 'pause'], "the page's play button leaves native in charge");
+
+// The iPhone ignored that pause: it is repeated until the page stays paused.
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const realPause = video.pause;
+const reported = reports().length;
+let ignored = 0;
+video.paused = false;
+video.pause = () => { if (++ignored > 3) { video.paused = true; } };
+await wait(250);
+video.currentTime = 42.8;
+pagePlays();
+assert.equal(reports().length, reported, 'the page restarting itself is not another press');
+await wait(1000);
+assert.deepEqual([video.paused, ignored, handoff.active()], [true, 4, true], 'paused after a few tries, then left alone');
+assert.equal(reports().length, reported);
+
+// It ran on a little; the next press still counts as its play button.
+video.currentTime = 43.6;
+video.paused = false;
+pagePlays();
+assert.equal(reports().pop().untouched, true, 'measured from where it stopped');
+
+// A page that won't pause gets the sound back instead of running under native.
+video.pause = () => {};
+await wait(2500);
+assert.equal(reports().pop().untouched, false, 'never paused');
+
+// Another track picked while the page is being paused.
+video.currentTime = 42.8;
+pagePlays();
+const heldTrack = playerApi.getVideoData;
+playerApi.getVideoData = () => ({ video_id: 'another1234' });
+await wait(250);
+assert.deepEqual(reports().pop(), { type: 'pagePlaying', videoId: 'another1234', untouched: false });
+playerApi.getVideoData = heldTrack;
+video.pause = realPause;
+bgCalls.length = 0;
 video.currentTime = 3;
 pagePlays();
 assert.equal(reports().pop().untouched, false, 'moved by the user or a new track');

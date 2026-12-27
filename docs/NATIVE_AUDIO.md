@@ -1,6 +1,6 @@
 # Native AVPlayer / gapless playback
 
-Status: **N1 (one track, on request) works on the iPhone in build 4, with one known issue (§5.2).** Several N1 checks are still open. The web player is still the default. v0.1 ships web playback (YouTube Music's own
+Status: **N1 (one track, on request) works on the iPhone in build 5 (§5.2); several N1 checks are still open.** The web player is still the default. v0.1 ships web playback (YouTube Music's own
 player in `WKWebView`) with the background and lock-screen engine forked from Onlyu. This document
 is the plan for adding a native `AVPlayer`/`AVQueuePlayer` owner so tracks can be gapless (and
 optionally crossfaded) without giving up the web fallback.
@@ -189,7 +189,7 @@ Onlymusic/Scripts/
 | Step | Deliverable | Acceptance on device (free account, iPhone 14 Pro / iOS 27.4) |
 | --- | --- | --- |
 | N0 (built, build 2; first phone result in, more in §5.2) | Stream test in the diagnostics sheet, no playback | §5.1 |
-| N1 (built, build 4; first phone pass done, one known issue, §5.2) | `NativeQueuePlayer` + `NativeRemoteControl`, manual “Play current track natively” diagnostics action | Track plays through AVPlayer; clock matches web; lock-screen controls/artwork work; kill/fail falls back to web at the same time. |
+| N1 (built, build 5; works on the iPhone, some checks open, §5.2) | `NativeQueuePlayer` + `NativeRemoteControl`, manual “Play current track natively” diagnostics action | Track plays through AVPlayer; clock matches web; lock-screen controls/artwork work; kill/fail falls back to web at the same time. |
 | N2 | Stage A handoff with next-track preloading | Play a queue of 5 tracks; lock screen; let **two tracks auto-advance** under lock with no audible gap longer than ~0.5 s and no silence; unlock resumes web at the matching time. Locked session with no next-track candidate stays on web. |
 | N3 | Stage B native-primary with YTM UI transport + queue mirror | Tapping play/pause/next/previous/seek in the web UI drives native; queue changes, repeat/shuffle, radio continuation; 10-minute run with no desync; fallback on a track with no direct stream. |
 | N4 | History reporting + quality | Recently played shows native-played tracks; Premium account receives 256 kbps where the solver succeeds, otherwise guest 128 kbps; no ads are heard on a free account. |
@@ -245,11 +245,16 @@ returned a stream without ads or a bot check. One track says little about reliab
 iPhone, build 4 (2026-12-26): the stray command is confirmed. iOS sent the page `pause` within a
 second of native starting; it was ignored and native kept playing.
 
-**Known issue:** pressing the page's play button during native playback paused native, but the page
-didn't stay paused. The web player ran on from its old position (6.35 s to 21.35 s) while the app
-still counted native as the owner, so background recovery stood down (`skip:handoff-active`). It
-sounded right to the user, and the next press returned to web. The simulator doesn't show this. The
-page's pause inside its own `play` event has to be checked and repeated, or ownership given back.
+The same run showed that pressing the page's play button paused native, but the page didn't stay
+paused: WebKit ignored the pause (`paused=false` right after it) and the web player ran on from
+6.35 s to 21.35 s while native still counted as the owner. Build 5 repeats the pause every 100 ms
+until the page has stayed paused for 0.5 s. If it won't pause within 2 s, the page gets the sound
+back, so it never runs on under native. An interruption the page causes no longer changes what the
+user asked for, and native resumes after one only if the user wanted it playing. The simulator
+doesn't ignore pauses by itself; a test copy that ignored them for 0.8 s showed the same log line
+and recovered on each of three presses. On the iPhone the user
+reported that build 5 works (2026-12-26); no log was captured, so how often the pause had to be
+repeated there is unknown.
 
 Simulator (iOS 27.3, signed out, 2026-12-26): start, return, lock, pause/play/seek from the lock
 screen, track end while locked, page play and both forced failures passed. The simulator doesn't

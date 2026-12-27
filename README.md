@@ -17,7 +17,7 @@ It is a **music-only sibling** of [Onlyu](../onlyu), which wraps `m.youtube.com`
 | 2 | Background audio + lock-screen remote (play/pause/seek/next/previous, artwork) | 🟡 implemented (forked from Onlyu, YTM metadata + next/prev added); first device pass positive, detailed checklist in `docs/TESTING.md` §2 still to be recorded |
 | 3 | Ad blocking on a free account (player-response pruning + rules + cleanup) | 🟡 implemented (forked; YTM keys/prompts added); first device pass positive, free-account ad verification in `docs/TESTING.md` §3 still to be recorded |
 | 4 | YTM cleanup and polish (promo banners, sleep timer, diagnostics, app icon) | 🟡 cleanup and edge-to-edge neon app icon implemented; sleep timer planned |
-| 5 | Native AVPlayer / gapless playback | 🔶 one track on request, from the diagnostics sheet (build 4); gapless not started — see [docs/NATIVE_AUDIO.md](docs/NATIVE_AUDIO.md) |
+| 5 | Native AVPlayer / gapless playback | 🔶 one track on request, from the diagnostics sheet (build 5); gapless not started — see [docs/NATIVE_AUDIO.md](docs/NATIVE_AUDIO.md) |
 
 ## How it works
 

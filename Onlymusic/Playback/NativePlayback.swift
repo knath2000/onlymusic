@@ -53,6 +53,7 @@ final class NativePlayback {
     /// What the user last asked for, whatever the system has done to the player since.
     private var wantsPlaying = false
     private var interruptionActive = false
+    private var interruptedAt = Date.distantPast
     /// When native last took the sound from the page.
     private var tookSoundAt = Date.distantPast
     /// When the page last got the sound back; WebKit then interrupts the app's own session.
@@ -278,6 +279,12 @@ final class NativePlayback {
     func pageStarted(videoId: String, untouched: Bool) {
         guard state == .active else { return }
         if untouched {
+            if interruptionActive, Date().timeIntervalSince(interruptedAt) < 1 {
+                // The page's start caused it, and it was reported first.
+                wantsPlaying = resumeAfterInterruption
+                resumeAfterInterruption = false
+                interruptionActive = false
+            }
             tookSoundAt = Date()
             command("play", from: .tap)
         } else {
@@ -409,9 +416,10 @@ final class NativePlayback {
               let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
         switch type {
         case .began:
-            if wantsPlaying, Date().timeIntervalSince(tookSoundAt) < NativeButton.settling {
-                // The page held or touched the sound a moment ago: take it back.
-                log("interrupted by the page, playing again")
+            if Date().timeIntervalSince(tookSoundAt) < NativeButton.settling {
+                // The page held or touched the sound a moment ago: take it back if it's wanted.
+                log("interrupted by the page\(wantsPlaying ? ", playing again" : "")")
+                guard wantsPlaying else { return }
                 let serial = serial
                 Task { [weak self] in
                     try? await Task.sleep(for: .milliseconds(300))
@@ -420,14 +428,16 @@ final class NativePlayback {
                 return
             }
             interruptionActive = true
+            interruptedAt = Date()
+            // Not `isPlaying`: AVPlayer may already have paused, and a user's pause must hold.
+            resumeAfterInterruption = wantsPlaying
             wantsPlaying = false
-            // AVPlayer may already have paused by the time this arrives.
-            resumeAfterInterruption = isPlaying || Date().timeIntervalSince(pausedAt) < 1.5
             log("interruption began, wasPlaying=\(resumeAfterInterruption ? 1 : 0)")
         case .ended:
             let options = AVAudioSession.InterruptionOptions(
                 rawValue: note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0)
-            let resume = resumeAfterInterruption && options.contains(.shouldResume)
+            // `wantsPlaying` is still set only if the page caused it and playing again didn't work.
+            let resume = wantsPlaying ? !isPlaying : resumeAfterInterruption && options.contains(.shouldResume)
             resumeAfterInterruption = false
             interruptionActive = false
             log("interruption ended, resume=\(resume ? 1 : 0)")

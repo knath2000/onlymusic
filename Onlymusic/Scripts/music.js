@@ -15,7 +15,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.4.1';
+  var VERSION = '0.4.2';
   var SCRIPT = 'music';
 
   function post(payload) {
@@ -277,6 +277,10 @@
 
   // While `active`, native owns the sound. background.js reads this and stands down.
   var native = { active: false, playing: false, videoId: '', yieldedAt: 0 };
+  var HOLD_TICK_MS = 100;
+  var HOLD_STEADY_MS = 500;
+  var HOLD_LIMIT_MS = 2000;
+  var holdTimer = null;
   window.__onlymusicHandoff = {
     active: function () { return native.active; },
     isPlaying: function () { return native.active && native.playing; }
@@ -312,6 +316,7 @@
   }
 
   function endNative() {
+    stopHold();
     native.active = false;
     native.playing = false;
     routeCommands(false);
@@ -386,11 +391,66 @@
   document.addEventListener('play', function (event) {
     var v = currentVideo();
     if (!native.active || !event || event.target !== v) { return; }
-    var videoId = state().videoId;
-    var untouched = videoId === native.videoId && Math.abs(Number(v.currentTime) - native.yieldedAt) < 1;
-    if (untouched) { window.__onlymusicBg.remotePause(); }
-    post({ type: 'pagePlaying', videoId: videoId, untouched: untouched });
+    // Already being paused again: the page restarting itself, not another press.
+    if (holdTimer) { return; }
+    var untouched = state().videoId === native.videoId &&
+      Math.abs(Number(v.currentTime) - native.yieldedAt) < 1;
+    if (untouched) {
+      window.__onlymusicBg.remotePause();
+      holdPage();
+    }
+    reportPagePlaying(untouched);
   }, true);
+
+  function reportPagePlaying(untouched) {
+    post({ type: 'pagePlaying', videoId: state().videoId, untouched: untouched });
+  }
+
+  function stopHold() {
+    clearInterval(holdTimer);
+    holdTimer = null;
+  }
+
+  // WebKit can ignore a pause while the sound changes hands (iPhone, 2026-12-26), so one request
+  // isn't enough: repeat it until the page stays paused. If it won't, it gets the sound back, so
+  // that the page never runs while native counts as the owner.
+  function holdPage() {
+    var startedAt = Date.now();
+    var pausedSince = 0;
+    var tries = 0;
+    var lastTime = native.yieldedAt;
+    stopHold();
+    holdTimer = setInterval(function () {
+      var v = currentVideo();
+      var now = Date.now();
+      var time = Number(v && v.currentTime);
+      if (!v || state().videoId !== native.videoId || Math.abs(time - lastTime) > 1.5) {
+        // The user picked something else meanwhile.
+        stopHold();
+        if (v && !v.paused) { reportPagePlaying(false); }
+        return;
+      }
+      lastTime = time;
+      if (v.paused) {
+        pausedSince = pausedSince || now;
+        if (now - pausedSince < HOLD_STEADY_MS) { return; }
+        stopHold();
+        native.yieldedAt = time;
+        if (tries) { log('info', 'page paused again after ' + tries + ' more tries, ' + (pausedSince - startedAt) + ' ms'); }
+        return;
+      }
+      pausedSince = 0;
+      if (now - startedAt > HOLD_LIMIT_MS) {
+        stopHold();
+        log('warn', 'the page would not pause: it gets the sound back');
+        reportPagePlaying(false);
+        return;
+      }
+      tries += 1;
+      api.pause();
+      try { v.pause(); } catch (e) { /* tried again on the next tick */ }
+    }, HOLD_TICK_MS);
+  }
 
   // ===========================================================================
   // "Are you there?" / still-listening prompts
