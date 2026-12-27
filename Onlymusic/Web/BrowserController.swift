@@ -131,7 +131,7 @@ final class BrowserController: NSObject {
             diagnostics.endStreamProbe(nil)
             return
         }
-        let app = await StreamProbe.run(videoId: track.page.videoId)
+        let app = await MusicStreamResolver.resolve(videoId: track.page.videoId).answer
         diagnostics.endStreamProbe(.init(title: track.title, vpn: usesVPN, page: track.page, app: app))
     }
 

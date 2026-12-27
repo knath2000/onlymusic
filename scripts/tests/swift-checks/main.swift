@@ -11,12 +11,12 @@ func expect(_ condition: Bool, _ label: String) {
 
 let arguments = CommandLine.arguments
 if arguments.count == 3, arguments[1] == "--live" {
-    print(await StreamProbe.run(videoId: arguments[2]).summary)
+    print(await MusicStreamResolver.resolve(videoId: arguments[2]).answer.summary)
     exit(0)
 }
 
-func parse(_ json: String, http: Int = 200) -> (StreamProbe.App, URL?) {
-    StreamProbe.parse(Data(json.utf8), http: http)
+func parse(_ json: String, http: Int = 200) -> (MusicStreamResolver.Answer, URL?) {
+    MusicStreamResolver.parse(Data(json.utf8), http: http)
 }
 
 let secret = "https://manifest.googlevideo.com/secret"
@@ -36,7 +36,7 @@ expect(parse("", http: 403).0.outcome == .http403, "403")
 expect(parse("", http: 429).0.outcome == .http429, "429")
 expect(parse("<html>", http: 200).0.outcome == .other, "unreadable answer")
 
-let separate = StreamProbe.playlist("""
+let separate = MusicStreamResolver.playlist("""
 #EXTM3U
 #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="234",NAME="Default",URI="\(secret)"
 #EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="s",NAME="English",URI="\(secret)"
@@ -44,7 +44,7 @@ let separate = StreamProbe.playlist("""
 \(secret)
 """)
 expect(separate == .init(audioTracks: 1, variants: 1, codecs: ["avc1", "mp4a"]), "separate audio track")
-let audioOnly = StreamProbe.playlist("#EXTM3U\r\n#EXT-X-STREAM-INF:BANDWIDTH=1,CODECS=\"mp4a.40.2\"\r\n\(secret)")
+let audioOnly = MusicStreamResolver.playlist("#EXTM3U\r\n#EXT-X-STREAM-INF:BANDWIDTH=1,CODECS=\"mp4a.40.2\"\r\n\(secret)")
 expect(audioOnly == .init(audioTracks: 1, variants: 1, codecs: ["mp4a"]), "audio-only variant")
 let base = URL(string: "https://example.com/a/master.m3u8")!
 let choice = """
@@ -54,29 +54,19 @@ let choice = """
 #EXT-X-STREAM-INF:BANDWIDTH=1,CODECS="avc1.4D400C,mp4a.40.5",AUDIO="233"
 #EXT-X-STREAM-INF:BANDWIDTH=2,CODECS="avc1.4D400C,mp4a.40.2",AUDIO="234"
 """
-expect(StreamProbe.audioURL(in: choice, base: base)?.absoluteString == "https://example.com/a/good.m3u8", "better audio, default language, relative address")
-expect(StreamProbe.audioURL(in: "#EXT-X-STREAM-INF:CODECS=\"avc1.1,mp4a.40.2\"\nvideo.m3u8", base: base) == nil, "no separate audio")
+expect(MusicStreamResolver.audioURL(in: choice, base: base)?.absoluteString == "https://example.com/a/good.m3u8", "better audio, default language, relative address")
+expect(MusicStreamResolver.audioURL(in: "#EXT-X-STREAM-INF:CODECS=\"avc1.1,mp4a.40.2\"\nvideo.m3u8", base: base) == nil, "no separate audio")
 
-func accepts(_ action: String, _ source: NativeButton.Source, after: Double, interrupted: Bool = false) -> Bool {
-    NativeButton.accepts(action, from: source, sinceTakeover: after, interrupted: interrupted)
-}
-expect(!accepts("pause", .page, after: 0.3), "a command as native starts is not a press")
-expect(!accepts("play", .page, after: 0.3), "nor is play")
-expect(!accepts("pause", .page, after: 60, interrupted: true), "nor during a call")
-expect(accepts("pause", .page, after: 5), "a later one is a press")
-expect(accepts("nexttrack", .page, after: 0.3), "next is always a press")
-expect(accepts("pause", .app, after: 0.1, interrupted: true), "the app's own buttons always work")
-expect(accepts("play", .tap, after: 0), "so does the page's play button")
+expect(MusicStreamResolver.playlist("not a playlist").isEmpty, "empty playlist")
 
-expect(StreamProbe.playlist("not a playlist").isEmpty, "empty playlist")
-
-expect(StreamProbe.family("192.168.1.2") == "v4", "v4")
-expect(StreamProbe.family("fe80::1%en0") == "v6", "v6")
-expect(StreamProbe.family("::ffff:192.168.1.2") == "v4", "v4 written as v6")
-expect(StreamProbe.family(nil) == "unknown", "no address")
+expect(MusicStreamResolver.family("192.168.1.2") == "v4", "v4")
+expect(MusicStreamResolver.family("fe80::1%en0") == "v6", "v6")
+expect(MusicStreamResolver.family("::ffff:192.168.1.2") == "v4", "v4 written as v6")
+expect(MusicStreamResolver.family(nil) == "unknown", "no address")
 
 checkPageCalls()
 checkNavigation()
 checkTrackGuard()
+checkPlayIntent()
 
 print("swift-checks: all checks passed")

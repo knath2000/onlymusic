@@ -7,7 +7,18 @@ import UIKit
 /// and when it is played in the page.
 @MainActor
 final class NativePlayback {
-    private enum State { case idle, loading, active }
+    /// One start, until native has the sound. Async work stops if it is no longer the current one.
+    private final class Attempt {
+        let track: LoadedTrack
+        let startedAt = Date()
+        init(_ track: LoadedTrack) { self.track = track }
+    }
+
+    private enum State {
+        case idle
+        case loading(Attempt)
+        case active(NativeSession)
+    }
 
     /// How the web player carries on.
     private enum Return {
@@ -30,42 +41,20 @@ final class NativePlayback {
     private let page: PagePlayer
     private let diagnostics: DiagnosticsStore
     private var state = State.idle { didSet { showState() } }
-    /// Bumped whenever a start or a track is over; async work from an older one stops.
-    private var serial = 0
-
-    private var videoId = ""
-    private var title = ""
-    private var artist = ""
-    private var player: AVPlayer?
-
     private let appObservers = NotificationObservers()
-    /// For the track being played.
-    private var trackObservers: NotificationObservers?
-    private var statusObservation: NSKeyValueObservation?
-    private var controlObservation: NSKeyValueObservation?
-    private var tickTask: Task<Void, Never>?
-    private var pausedAt = Date.distantPast
-    private var resumeAfterInterruption = false
     /// WebKit takes the lock screen back while its page pauses and while the app is being left.
     private var contestedUntil = Date.distantPast
-    private var lastCommand: (source: NativeButton.Source, at: Date)?
-    /// What the user last asked for, whatever the system has done to the player since.
-    private var wantsPlaying = false
-    private var interruptionActive = false
-    private var interruptedAt = Date.distantPast
-    /// When native last took the sound from the page.
-    private var tookSoundAt = Date.distantPast
     /// When the page last got the sound back; WebKit then interrupts the app's own session.
     private(set) var releasedAt = Date.distantPast
     private let awake = BackgroundTaskHold("Onlymusic.Native")
 
     private lazy var lockScreen = LockScreenControls(.init(
-        play: { [weak self] in self?.command("play", from: .app) },
-        pause: { [weak self] in self?.command("pause", from: .app) },
-        toggle: { [weak self] in self?.command("toggle", from: .app) },
-        seek: { [weak self] in self?.command("seekto", time: $0, from: .app) },
-        next: { [weak self] in self?.command("nexttrack", from: .app) },
-        previous: { [weak self] in self?.command("previoustrack", from: .app) }
+        play: { [weak self] in self?.press(.play, from: .app) },
+        pause: { [weak self] in self?.press(.pause, from: .app) },
+        toggle: { [weak self] in self?.press(.toggle, from: .app) },
+        seek: { [weak self] in self?.press(.seek, time: $0, from: .app) },
+        next: { [weak self] in self?.press(.next, from: .app) },
+        previous: { [weak self] in self?.press(.previous, from: .app) }
     ), log: { [weak self] in self?.log($0, level: $1) })
 
     init(page: PagePlayer, diagnostics: DiagnosticsStore) {
@@ -74,32 +63,37 @@ final class NativePlayback {
         appObservers.add(UIApplication.willResignActiveNotification) { [weak self] _ in
             // Taking over while the app is being left would touch the session during the lock.
             guard let self else { return }
-            if self.state == .loading { self.cancelLoading("The app was left before the stream was ready.") }
+            if case .loading = self.state { self.cancelLoading("The app was left before the stream was ready.") }
             self.contestedUntil = Date().addingTimeInterval(8)
             self.reclaimControls()
         }
     }
 
     /// True while native owns the sound, playing or paused.
-    var ownsPlayback: Bool { state == .active }
+    var ownsPlayback: Bool { session != nil }
+
+    private var session: NativeSession? {
+        if case let .active(session) = state { return session }
+        return nil
+    }
+
+    private func isCurrent(_ attempt: Attempt) -> Bool {
+        if case let .loading(current) = state { return current === attempt }
+        return false
+    }
 
     // MARK: Start
 
     /// One stream request, no retries.
     func start(_ track: LoadedTrack, vpn: Bool) async {
-        guard state == .idle else { return }
-        serial += 1
-        let serial = serial
-        state = .loading
+        guard case .idle = state else { return }
+        let attempt = Attempt(track)
+        state = .loading(attempt)
         diagnostics.nativeNote = nil
-        videoId = track.page.videoId
-        title = track.title
-        artist = track.artist
-        let started = Date()
 
-        let (app, address) = await StreamProbe.fetch(videoId: videoId)
+        let (app, address) = await MusicStreamResolver.resolve(videoId: track.page.videoId)
         diagnostics.addStreamProbe(.init(title: track.title, vpn: vpn, page: track.page, app: app))
-        guard serial == self.serial else { return }
+        guard isCurrent(attempt) else { return }
         if forces("start") { return cancelLoading("Forced for testing.") }
         guard app.outcome == .ok else { return cancelLoading("YouTube refused the stream (\(app.outcome.rawValue)).") }
         guard !app.ads else { return cancelLoading("The stream came with ads.") }
@@ -110,8 +104,8 @@ final class NativePlayback {
         player.allowsExternalPlayback = false
         while item.status == .unknown {
             try? await Task.sleep(for: .milliseconds(50))
-            guard serial == self.serial else { return }
-            if Date().timeIntervalSince(started) > Self.startLimit {
+            guard isCurrent(attempt) else { return }
+            if Date().timeIntervalSince(attempt.startedAt) > Self.startLimit {
                 return cancelLoading("The stream took too long.")
             }
         }
@@ -120,57 +114,52 @@ final class NativePlayback {
         }
         // Load the part that will be needed, then ask for the exact position.
         let near = await page.number(.currentTime) ?? 0
-        await player.seek(to: Self.time(near), toleranceBefore: .zero, toleranceAfter: .zero)
-        guard serial == self.serial else { return }
-        await takeOver(player: player, item: item, serial: serial, started: started)
+        await player.seek(to: CMTime(playbackSeconds: near), toleranceBefore: .zero, toleranceAfter: .zero)
+        guard isCurrent(attempt) else { return }
+        await takeOver(attempt, player: player, item: item)
     }
 
-    private func takeOver(player: AVPlayer, item: AVPlayerItem, serial: Int, started: Date) async {
+    private func takeOver(_ attempt: Attempt, player: AVPlayer, item: AVPlayerItem) async {
         struct Handover: Decodable { let time: Double; let artwork: String }
         var text = ""
         let asked = Date()
         while true {
-            text = await page.text(.yieldToNative(videoId: videoId)) ?? ""
-            guard text == "wait", serial == self.serial else { break }
+            text = await page.text(.yieldToNative(videoId: attempt.track.page.videoId)) ?? ""
+            guard text == "wait", isCurrent(attempt) else { break }
             if Date().timeIntervalSince(asked) > Self.settleLimit {
                 return cancelLoading("The page was still loading the track.")
             }
             try? await Task.sleep(for: .milliseconds(200))
         }
-        guard serial == self.serial else {
+        guard isCurrent(attempt) else {
             // Cancelled while the page was answering: it has paused for nothing.
-            if !text.isEmpty, text != "wait" { returnToPage(.resume, time: nil, playing: true) }
+            if !text.isEmpty, text != "wait" { returnToPage(.resume, videoId: attempt.track.page.videoId, time: nil, playing: true) }
             return
         }
         guard let handover = try? JSONDecoder().decode(Handover.self, from: Data(text.utf8)) else {
             return cancelLoading("The page couldn't hand over (another track, or an ad).")
         }
-        self.player = player
-        state = .active
-        observe(player: player, item: item)
-        PlaybackAudioSession.activate()
-        wantsPlaying = true
-        interruptionActive = false
-        tookSoundAt = Date()
+        let session = NativeSession(track: attempt.track, player: player, item: item)
+        state = .active(session)
+        observe(session)
         lockScreen.install()
         contestedUntil = Date().addingTimeInterval(4)
-        player.play()
-        player.seek(to: Self.time(handover.time), toleranceBefore: .zero, toleranceAfter: .zero) { _ in }
+        session.play()
+        player.seek(to: CMTime(playbackSeconds: handover.time), toleranceBefore: .zero, toleranceAfter: .zero) { @Sendable _ in }
         publish()
-        startTicking(serial: serial)
-        log("started at \(Self.text(handover.time))s after \(Int(Date().timeIntervalSince(started) * 1000)) ms " +
+        startTicking(session)
+        log("started at \(Self.text(handover.time))s after \(Int(Date().timeIntervalSince(attempt.startedAt) * 1000)) ms " +
             "session=\(PlaybackAudioSession.statusText())")
-        lockScreen.setArtwork(handover.artwork, track: videoId)
+        lockScreen.setArtwork(handover.artwork, track: session.videoId)
         if forces("play") {
             Task { [weak self] in
                 try? await Task.sleep(for: .seconds(8))
-                if let self, serial == self.serial { self.fail("Forced for testing.") }
+                if let self, session === self.session { self.fail("Forced for testing.") }
             }
         }
     }
 
     private func cancelLoading(_ reason: String) {
-        serial += 1
         state = .idle
         diagnostics.nativeNote = reason + " The web player kept playing."
         log("not started: \(reason)", level: .warn)
@@ -180,78 +169,45 @@ final class NativePlayback {
 
     /// WebKit registers for the media buttons too, and the last one to register gets them.
     private func reclaimControls() {
-        guard state == .active else { return }
+        guard session != nil else { return }
         lockScreen.reassertButtons()
         publish()
     }
 
-    /// A media button that reached WebKit. It picks "play" or "pause" from what it believes about
-    /// the page, not from native's state, so either one just means the button was pressed.
+    private func publish() {
+        if let session { lockScreen.publish(session.nowPlaying) }
+    }
+
+    /// A media button that reached WebKit. `action` is the page's name for it.
     func pageCommand(_ action: String, time: Double) {
-        command(action, time: time, from: .page)
+        guard let button = PlayIntent.Button(rawValue: action) else { return }
+        press(button, time: time, from: .page)
     }
 
-    private func command(_ action: String, time: Double = 0, from source: NativeButton.Source) {
-        guard state == .active else { return }
-        let used = NativeButton.accepts(action, from: source, sinceTakeover: Date().timeIntervalSince(tookSoundAt),
-                                        interrupted: interruptionActive)
-        log("button \(action) via \(source.rawValue), playing=\(isPlaying ? 1 : 0)\(used ? "" : " -> ignored, not a press")")
-        guard used else { return reclaimControls() }
-        // One press can arrive both ways.
-        if let last = lastCommand, last.source != source, Date().timeIntervalSince(last.at) < 0.5 { return }
-        lastCommand = (source, Date())
-        switch action {
-        case "play" where source == .app: play()
-        case "pause" where source == .app: pause()
-        case "toggle" where source == .app: toggle()
-        case "play", "pause":
-            // The page may just have taken the sound for a moment, so `isPlaying` can't be used.
-            if wantsPlaying { pause() } else { play() }
-        case "seekto": seek(to: time)
-        case "nexttrack": finish("next", .skip(forward: true))
-        case "previoustrack": finish("previous", .skip(forward: false))
-        default: break
-        }
-        if source != .app { reclaimControls() }
+    private func press(_ button: PlayIntent.Button, time: Double = 0, from source: PlayIntent.Source) {
+        guard let session else { return }
+        let isPlaying = session.isPlaying
+        let response = session.intent.press(button, from: source, isPlaying: isPlaying, at: Date())
+        log("button \(button.rawValue) via \(source.rawValue), playing=\(isPlaying ? 1 : 0) -> \(response)")
+        perform(response, time: time)
+        if source == .page, response != .repeated { reclaimControls() }
     }
 
-    private func play() {
-        guard let player else { return }
-        wantsPlaying = true
-        interruptionActive = false
-        PlaybackAudioSession.activate()
-        player.play()
-    }
-
-    private func pause() {
-        wantsPlaying = false
-        resumeAfterInterruption = false
-        player?.pause()
-    }
-
-    private func toggle() {
-        if player?.timeControlStatus == .paused { play() } else { pause() }
-    }
-
-    private func seek(to position: Double) {
-        guard let player, position.isFinite else { return }
-        let target = duration > 0 ? min(max(0, position), duration) : max(0, position)
-        player.seek(to: Self.time(target)) { [weak self] _ in
-            Task { @MainActor in self?.publish() }
+    private func perform(_ response: PlayIntent.Response, time: Double = 0) {
+        guard let session else { return }
+        switch response {
+        case .ignored, .repeated: break
+        case .play: session.play()
+        case .pause: session.player.pause()
+        case .seek:
+            Task { [weak self] in
+                await session.seek(to: time)
+                if let self, session === self.session { self.publish() }
+            }
+        case .next: finish("next", .skip(forward: true))
+        case .previous: finish("previous", .skip(forward: false))
         }
     }
-
-    private var position: Double {
-        let seconds = player?.currentTime().seconds ?? 0
-        return seconds.isFinite ? max(0, seconds) : 0
-    }
-
-    private var duration: Double {
-        let seconds = player?.currentItem?.duration.seconds ?? 0
-        return seconds.isFinite ? max(0, seconds) : 0
-    }
-
-    private var isPlaying: Bool { player.map { $0.timeControlStatus != .paused } ?? false }
 
     // MARK: End
 
@@ -268,16 +224,13 @@ final class NativePlayback {
     /// button (it has paused itself again) and the press is meant for native. Otherwise another
     /// track or position was picked there and the page gets the sound back.
     func pageStarted(videoId: String, untouched: Bool) {
-        guard state == .active else { return }
+        guard let session else { return }
         if untouched {
-            if interruptionActive, Date().timeIntervalSince(interruptedAt) < 1 {
-                // The page's start caused it, and it was reported first.
-                wantsPlaying = resumeAfterInterruption
-                resumeAfterInterruption = false
-                interruptionActive = false
-            }
-            tookSoundAt = Date()
-            command("play", from: .tap)
+            let isPlaying = session.isPlaying
+            let response = session.intent.pressInPage(isPlaying: isPlaying, at: Date())
+            log("button play in the page, playing=\(isPlaying ? 1 : 0) -> \(response)")
+            perform(response)
+            if response != .repeated { reclaimControls() }
         } else {
             finish("page played", .pagePosition, playing: true)
         }
@@ -285,37 +238,37 @@ final class NativePlayback {
 
     /// The page is gone or going: stops without telling it. Returns where native was.
     func pageLost() -> PlayerEvent? {
-        if state == .loading { cancelLoading("The page was reloaded.") }
-        guard state == .active else { return nil }
+        if case .loading = state { cancelLoading("The page was reloaded.") }
+        guard let session else { return nil }
         let event = PlayerEvent(dictionary: [
-            "event": "progress", "videoId": videoId, "playing": isPlaying, "currentTime": position
+            "event": "progress", "videoId": session.videoId, "playing": session.isPlaying, "currentTime": session.position
         ])
-        log("page lost at \(Self.text(position))s")
+        log("page lost at \(Self.text(session.position))s")
         tearDown()
         onRelease?()
         return event
     }
 
     private func fail(_ reason: String) {
-        guard state == .active else { return }
+        guard let session else { return }
         diagnostics.nativeNote = reason + " The web player took over."
         log("failed: \(reason)", level: .warn)
         // A stall is still "playing"; a stream error can leave the player paused.
-        finish("failed", .resume, playing: isPlaying || Date().timeIntervalSince(pausedAt) < 1.5)
+        finish("failed", .resume, playing: session.isPlaying || Date().timeIntervalSince(session.pausedAt) < 1.5)
     }
 
     private func finish(_ reason: String, _ way: Return, playing: Bool? = nil) {
-        guard state == .active else { return }
-        let time = position
-        let playing = playing ?? isPlaying
+        guard let session else { return }
+        let time = session.position
+        let playing = playing ?? session.isPlaying
         log("back to web (\(reason)) at \(Self.text(time))s playing=\(playing ? 1 : 0)")
         // The app must stay awake until the web player is audible.
         if UIApplication.shared.applicationState != .active { awake.begin(limit: 10) }
         tearDown()
-        returnToPage(way, time: time, playing: playing)
+        returnToPage(way, videoId: session.videoId, time: time, playing: playing)
     }
 
-    private func returnToPage(_ way: Return, time: Double?, playing: Bool) {
+    private func returnToPage(_ way: Return, videoId: String, time: Double?, playing: Bool) {
         let call: PageCall
         switch way {
         case .resume:
@@ -334,18 +287,7 @@ final class NativePlayback {
     }
 
     private func tearDown() {
-        serial += 1
-        tickTask?.cancel()
-        tickTask = nil
-        statusObservation = nil
-        controlObservation = nil
-        trackObservers = nil
-        player?.pause()
-        player?.replaceCurrentItem(with: nil)
-        player = nil
-        resumeAfterInterruption = false
-        interruptionActive = false
-        wantsPlaying = false
+        session?.end()
         releasedAt = Date()
         lockScreen.remove()
         state = .idle
@@ -353,105 +295,97 @@ final class NativePlayback {
 
     // MARK: Watching the player
 
-    private func observe(player: AVPlayer, item: AVPlayerItem) {
-        let serial = serial
-        statusObservation = item.observe(\.status) { [weak self] item, _ in
-            guard item.status == .failed else { return }
-            let text = Self.describe(item.error)
-            Task { @MainActor in
-                if let self, serial == self.serial { self.fail("The stream stopped working: \(text)") }
+    private func observe(_ session: NativeSession) {
+        session.observations = [
+            session.item.observe(\.status) { @Sendable [weak self, weak session] item, _ in
+                guard item.status == .failed else { return }
+                let text = Self.describe(item.error)
+                Task { @MainActor in
+                    if let self, let session, session === self.session { self.fail("The stream stopped working: \(text)") }
+                }
+            },
+            session.player.observe(\.timeControlStatus) { @Sendable [weak self, weak session] _, _ in
+                Task { @MainActor in
+                    if let self, let session, session === self.session { self.controlChanged(session) }
+                }
             }
-        }
-        controlObservation = player.observe(\.timeControlStatus) { [weak self] _, _ in
-            Task { @MainActor in
-                if let self, serial == self.serial { self.controlChanged() }
-            }
-        }
-        let observers = NotificationObservers()
-        trackObservers = observers
+        ]
+        let item = session.item
         func add(_ name: Notification.Name, _ object: Any?,
-                 _ action: @escaping @MainActor @Sendable (NativePlayback, Notification) -> Void) {
-            observers.add(name, object: object) { [weak self] note in
-                if let self { action(self, note) }
+                 _ action: @escaping @MainActor @Sendable (NativePlayback, NativeSession, Notification) -> Void) {
+            session.notifications.add(name, object: object) { [weak self] note in
+                if let self, let session = self.session { action(self, session, note) }
             }
         }
-        add(.AVPlayerItemDidPlayToEndTime, item) { native, _ in native.finish("track ended", .skip(forward: true)) }
-        add(.AVPlayerItemFailedToPlayToEndTime, item) { native, note in
+        add(.AVPlayerItemDidPlayToEndTime, item) { native, _, _ in native.finish("track ended", .skip(forward: true)) }
+        add(.AVPlayerItemFailedToPlayToEndTime, item) { native, _, note in
             let error = note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error
             native.fail("The stream stopped working: \(Self.describe(error))")
         }
-        add(.AVPlayerItemPlaybackStalled, item) { native, _ in
-            native.log("stalled at \(Self.text(native.position))s", level: .warn)
+        add(.AVPlayerItemPlaybackStalled, item) { native, session, _ in
+            native.log("stalled at \(Self.text(session.position))s", level: .warn)
         }
-        add(AVAudioSession.interruptionNotification, AVAudioSession.sharedInstance()) { $0.interrupted($1) }
-        add(AVAudioSession.routeChangeNotification, AVAudioSession.sharedInstance()) { $0.routeChanged($1) }
-        add(AVAudioSession.mediaServicesWereResetNotification, AVAudioSession.sharedInstance()) { native, _ in
+        add(AVAudioSession.interruptionNotification, AVAudioSession.sharedInstance()) { $0.interrupted($1, $2) }
+        add(AVAudioSession.routeChangeNotification, AVAudioSession.sharedInstance()) { $0.routeChanged($1, $2) }
+        add(AVAudioSession.mediaServicesWereResetNotification, AVAudioSession.sharedInstance()) { native, _, _ in
             native.fail("iOS restarted its audio services.")
         }
     }
 
-    private func controlChanged() {
-        guard state == .active, let player else { return }
-        if player.timeControlStatus == .paused { pausedAt = Date() }
-        let playing = isPlaying
+    private func controlChanged(_ session: NativeSession) {
+        if !session.isPlaying { session.pausedAt = Date() }
+        let playing = session.isPlaying
         Task { await page.ask(.setNativePlaying(playing)) }
         publish()
     }
 
-    private func interrupted(_ note: Notification) {
+    private func interrupted(_ session: NativeSession, _ note: Notification) {
         guard let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
               let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
         switch type {
         case .began:
-            if Date().timeIntervalSince(tookSoundAt) < NativeButton.settling {
-                // The page held or touched the sound a moment ago: take it back if it's wanted.
-                log("interrupted by the page\(wantsPlaying ? ", playing again" : "")")
-                guard wantsPlaying else { return }
-                let serial = serial
+            switch session.intent.interruptionBegan(at: Date()) {
+            case let .causedByPage(playAgain):
+                log("interrupted by the page\(playAgain ? ", playing again" : "")")
+                guard playAgain else { return }
                 Task { [weak self] in
                     try? await Task.sleep(for: .milliseconds(300))
-                    if let self, serial == self.serial, self.wantsPlaying { self.play() }
+                    if let self, session === self.session, session.intent.wantsPlaying { session.play() }
                 }
-                return
+            case let .paused(wasWanted):
+                log("interruption began, wasPlaying=\(wasWanted ? 1 : 0)")
             }
-            interruptionActive = true
-            interruptedAt = Date()
-            // Not `isPlaying`: AVPlayer may already have paused, and a user's pause must hold.
-            resumeAfterInterruption = wantsPlaying
-            wantsPlaying = false
-            log("interruption began, wasPlaying=\(resumeAfterInterruption ? 1 : 0)")
         case .ended:
             let options = AVAudioSession.InterruptionOptions(
                 rawValue: note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0)
-            // `wantsPlaying` is still set only if the page caused it and playing again didn't work.
-            let resume = wantsPlaying ? !isPlaying : resumeAfterInterruption && options.contains(.shouldResume)
-            resumeAfterInterruption = false
-            interruptionActive = false
+            let resume = session.intent.interruptionEnded(shouldResume: options.contains(.shouldResume),
+                                                          isPlaying: session.isPlaying)
             log("interruption ended, resume=\(resume ? 1 : 0)")
-            if resume { play() }
+            if resume { session.play() }
         @unknown default:
             break
         }
     }
 
-    private func routeChanged(_ note: Notification) {
+    private func routeChanged(_ session: NativeSession, _ note: Notification) {
         let raw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt ?? 0
         guard AVAudioSession.RouteChangeReason(rawValue: raw) == .oldDeviceUnavailable else { return }
-        pause()
+        session.intent.outputLost()
+        session.player.pause()
         log("output lost, paused")
     }
 
     /// Every second: notices a stream that no longer moves, and keeps the lock screen right.
-    private func startTicking(serial: Int) {
-        tickTask = Task { [weak self] in
+    private func startTicking(_ session: NativeSession) {
+        session.tickTask = Task { [weak self, weak session] in
             var lastPosition = -1.0
             var movedAt = Date()
             var count = 0
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(1))
-                guard let self, serial == self.serial, !Task.isCancelled else { return }
-                let position = self.position
-                if !self.isPlaying || abs(position - lastPosition) > 0.05 {
+                guard let self, let session, session === self.session, !Task.isCancelled else { return }
+                let position = session.position
+                if !session.isPlaying || abs(position - lastPosition) > 0.05 {
                     movedAt = Date()
                     self.awake.end()
                 } else if Date().timeIntervalSince(movedAt) >= Self.stuckLimit {
@@ -469,16 +403,6 @@ final class NativePlayback {
                 }
             }
         }
-    }
-
-    // MARK: Now Playing
-
-    private func publish() {
-        guard state == .active, let player else { return }
-        lockScreen.publish(.init(
-            track: videoId, title: title, artist: artist, duration: duration, elapsed: position,
-            rate: player.timeControlStatus == .playing ? 1 : 0, isPlaying: isPlaying
-        ))
     }
 
     // MARK: Helpers
@@ -502,10 +426,6 @@ final class NativePlayback {
 
     private func log(_ message: String, level: LogLevel = .info) {
         diagnostics.log(message, script: "native", level: level)
-    }
-
-    private nonisolated static func time(_ seconds: Double) -> CMTime {
-        CMTime(seconds: max(0, seconds), preferredTimescale: 600)
     }
 
     private nonisolated static func text(_ seconds: Double) -> String { String(format: "%.1f", seconds) }
