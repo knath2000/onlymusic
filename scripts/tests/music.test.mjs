@@ -391,6 +391,41 @@ for (const [name, back] of [['resume', () => api.resumeFromNative(ID, 70, false)
   assert.deepEqual([restored(), store.playing], [true, false], name);
 }
 
+// The page is muted while native has the sound, so that WebKit leaves the lock screen to native.
+// Not before native is known as playing: iOS would leave the lock screen empty.
+const yieldMuted = async () => {
+  api.yieldToNative(ID);
+  await wait(850);
+  api.updateNative(true, 10);
+  assert.equal(video.muted, true);
+};
+for (const was of [false, true]) {
+  video.muted = was;
+  api.yieldToNative(ID);
+  api.updateNative(true, 10);
+  assert.equal(video.muted, was, 'not at once');
+  await wait(850);
+  api.updateNative(false, 10);
+  assert.equal(video.muted, was, 'not while native is paused');
+  api.updateNative(true, 10);
+  assert.equal(video.muted, true);
+  video.muted = false;
+  api.updateNative(true, 10);
+  assert.equal(video.muted, true, 'muted again if the page undoes it');
+  api.resumeFromNative(ID, 10, false);
+  assert.equal(video.muted, was, 'back as it was');
+}
+video.muted = false;
+await yieldMuted();
+api.skipFromNative(true);
+assert.equal(video.muted, false, 'audible for the next track');
+await yieldMuted();
+video.currentTime = 3;
+pagePlays();
+assert.equal(video.muted, false, 'audible as soon as the page is played elsewhere');
+video.currentTime = 42.5;
+api.resumeFromNative(ID, null, true);
+
 // Where the bar uses the same player object as we do, our own calls still reach the page.
 bars = [makeBar(playerApi)];
 api.yieldToNative(ID);

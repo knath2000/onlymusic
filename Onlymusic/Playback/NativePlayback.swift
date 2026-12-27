@@ -416,6 +416,7 @@ final class NativePlayback {
                     self.awake.begin()
                 }
                 lastPosition = position
+                self.keepSession(session)
                 if UIApplication.shared.applicationState == .active { self.showInPage() }
                 count += 1
                 if count % 10 == 0 || Date() < self.contestedUntil {
@@ -424,6 +425,15 @@ final class NativePlayback {
                 }
             }
         }
+    }
+
+    /// WebKit can change the app's audio category when its page is muted or paused.
+    private func keepSession(_ session: NativeSession) {
+        guard !PlaybackAudioSession.categoryIsExclusive else { return }
+        let before = PlaybackAudioSession.statusText()
+        PlaybackAudioSession.reapplyCategory()
+        if session.isPlaying { PlaybackAudioSession.activate() }
+        log("audio session restored, was \(before)", level: .warn)
     }
 
     // MARK: Helpers

@@ -380,7 +380,7 @@
   // ===========================================================================
 
   // While `active`, native owns the sound. background.js reads this and stands down.
-  var native = { active: false, playing: false, videoId: '', yieldedAt: 0, time: 0 };
+  var native = { active: false, playing: false, videoId: '', yieldedAt: 0, time: 0, since: 0 };
   var HOLD_TICK_MS = 100;
   var HOLD_STEADY_MS = 500;
   var HOLD_LIMIT_MS = 2000;
@@ -493,8 +493,33 @@
     return drawBar(bars, native.playing, native.time);
   }
 
+  // WebKit doesn't offer muted media to Now Playing. Without this the paused page can keep its own
+  // entry on the lock screen, with a play button and an old position. The element is muted, not
+  // YouTube's player, so no setting is saved.
+  // iOS chooses the next lock-screen entry at the moment WebKit's ends, and doesn't look again. So
+  // native must be known as playing by then, or the lock screen stays empty.
+  var MUTE_AFTER_MS = 800;
+  var mutedPage = null;
+
+  function mutePage() {
+    var v = currentVideo();
+    if (!v) { return; }
+    if (!mutedPage || mutedPage.video !== v) {
+      unmutePage();
+      mutedPage = { video: v, was: !!v.muted };
+    }
+    if (!v.muted) { v.muted = true; }
+  }
+
+  function unmutePage() {
+    if (!mutedPage) { return; }
+    mutedPage.video.muted = mutedPage.was;
+    mutedPage = null;
+  }
+
   function endNative() {
     stopHold();
+    unmutePage();
     native.active = false;
     native.playing = false;
     disconnectBar();
@@ -533,6 +558,7 @@
     native.videoId = videoId;
     native.yieldedAt = s.currentTime;
     native.time = s.currentTime;
+    native.since = Date.now();
     routeCommands(true);
     bg.remotePause();
     showNativeInBar();
@@ -544,6 +570,9 @@
     if (!native.active) { return false; }
     native.playing = !!playing;
     if (time !== null && isFinite(Number(time))) { native.time = Math.max(0, Number(time)); }
+    // YouTube can replace or unmute the element.
+    var settled = native.playing && Date.now() - native.since >= MUTE_AFTER_MS;
+    if (ownsLoadedTrack() && (mutedPage || settled)) { mutePage(); }
     return showNativeInBar();
   };
 
@@ -589,6 +618,8 @@
   }, true);
 
   function reportPagePlaying(untouched) {
+    // It gets the sound back: audible at once.
+    if (!untouched) { unmutePage(); }
     post({ type: 'pagePlaying', videoId: state().videoId, untouched: untouched });
   }
 
