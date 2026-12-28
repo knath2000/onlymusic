@@ -39,6 +39,10 @@ nonisolated struct PlayerSnapshot: Decodable, Equatable {
 
     let signedIn: Bool
     let currentKey: String
+    /// The current song while it has no row in the queue: just after it was picked in the page.
+    let loaded: Song?
+    /// The page's own place in the queue. Can be wrong, so it is only for the log.
+    let position: Int?
     let items: [Song]
     /// What autoplay adds after the queue.
     let upcoming: [Song]
@@ -58,7 +62,8 @@ nonisolated struct PlayerSnapshot: Decodable, Equatable {
     /// The page's mini player bar.
     let bar: Frame?
 
-    var current: Song? { items.first { $0.key == currentKey } }
+    var current: Song? { row ?? (loaded?.key == currentKey ? loaded : nil) }
+    var row: Song? { items.first { $0.key == currentKey } }
 
     /// `nil` if the page couldn't be read: the web player is shown then.
     init?(json: String) {
@@ -67,6 +72,42 @@ nonisolated struct PlayerSnapshot: Decodable, Equatable {
         guard (try? JSONDecoder().decode(Ready.self, from: data))?.ready == true,
               let decoded = try? JSONDecoder().decode(PlayerSnapshot.self, from: data) else { return nil }
         self = decoded
+    }
+}
+
+/// Whether the native player is shown, and with which song. Exactly one player is on screen: the web
+/// player is hidden only while there is a song here.
+nonisolated struct PlayerPresence {
+    /// Raw values are for the log.
+    enum Missing: String {
+        case unreadable, notVisible = "not visible", noSong = "no current song"
+    }
+
+    /// How long the last song stays while the page changes songs.
+    static let patience = 3.0
+
+    private(set) var song: PlayerSnapshot.Song?
+    private var missingSince: Date?
+
+    /// The song is missing and the last one is still shown.
+    var isWaiting: Bool { missingSince != nil }
+
+    static func missing(in snapshot: PlayerSnapshot?) -> Missing? {
+        guard let snapshot else { return .unreadable }
+        if !snapshot.playerVisible { return .notVisible }
+        return snapshot.current == nil ? .noSong : nil
+    }
+
+    mutating func update(_ snapshot: PlayerSnapshot?, at now: Date) {
+        if Self.missing(in: snapshot) == nil {
+            song = snapshot?.current
+            missingSince = nil
+        } else if song != nil {
+            let since = missingSince ?? now
+            let isOver = now.timeIntervalSince(since) >= Self.patience
+            missingSince = isOver ? nil : since
+            if isOver { song = nil }
+        }
     }
 }
 

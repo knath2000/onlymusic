@@ -6,10 +6,14 @@ import UIKit
 /// the sound and to the web player otherwise.
 @MainActor
 final class PlayerModel: ObservableObject {
-    /// `nil` until the page can be read, and when it can't: the web player is shown then.
+    /// `nil` until the page can be read, and when it can't.
     @Published private(set) var snapshot: PlayerSnapshot?
+    /// Decides which player is on screen.
+    @Published private var presence = PlayerPresence()
     @Published private(set) var clock = PlayerClock()
-    @Published var isExpanded = false
+    @Published var isExpanded = false {
+        didSet { if !isExpanded, oldValue { uncoverPage() } }
+    }
     @Published var sheet: PlayerSheet?
     @Published private(set) var toast: String?
     @Published private(set) var commentCount: Int?
@@ -18,46 +22,95 @@ final class PlayerModel: ObservableObject {
 
     private let page: PagePlayer
     private let native: NativePlayback
+    private let log: (String) -> Void
+    private let appObservers = NotificationObservers()
+    private var presenceTask: Task<Void, Never>?
+    private var rereadAt = Date.distantPast
     private var clockTask: Task<Void, Never>?
     /// Goes up with every press, so that an answer from before it isn't shown.
     private var presses = 0
     private var isPageHidden = false
+    /// Runs while the page's own player is opening, until it has been closed again.
     private var openTask: Task<Void, Never>?
     private var toastTask: Task<Void, Never>?
 
-    init(page: PagePlayer, native: NativePlayback) {
+    init(page: PagePlayer, native: NativePlayback, log: @escaping (String) -> Void) {
         self.page = page
         self.native = native
+        self.log = log
+        appObservers.add(UIApplication.didBecomeActiveNotification) { [weak self] _ in self?.reread() }
     }
 
     func receive(_ snapshot: PlayerSnapshot?) {
         guard snapshot != self.snapshot else { return }
         let before = self.snapshot
-        let changedSong = snapshot?.current?.videoId != before?.current?.videoId
+        let shown = presence.song
         self.snapshot = snapshot
-        showPagePlayer(snapshot == nil)
-        if changedSong {
+        updatePresence()
+        if let song = presence.song, song.videoId != shown?.videoId {
             picked = nil
             commentCount = nil
             Task { await refreshClock() }
             loadCommentCount()
         }
-        if snapshot?.playerOpen == true, before?.playerOpen != true { pageOpenedPlayer() }
-        if snapshot?.current == nil || snapshot?.playerVisible != true {
+        // Another song can be picked before the page's player has been closed.
+        let isNew = before?.playerOpen != true || snapshot?.current?.videoId != before?.current?.videoId
+        if snapshot?.playerOpen == true, snapshot?.current != nil || before?.playerOpen != true, isNew { pageOpenedPlayer() }
+    }
+
+    /// Shows this player or the web one, never neither.
+    private func updatePresence() {
+        let wasShown = presence.song != nil, wasWaiting = presence.isWaiting
+        presence.update(snapshot, at: Date())
+        let isShown = presence.song != nil
+        presenceTask?.cancel()
+        if presence.isWaiting {
+            presenceTask = Task {
+                try? await Task.sleep(for: .seconds(PlayerPresence.patience))
+                if !Task.isCancelled { updatePresence() }
+            }
+        }
+        if presence.isWaiting != wasWaiting || isShown != wasShown { logPresence(isShown) }
+        guard isShown != wasShown else { return }
+        showPagePlayer(!isShown)
+        if isShown {
+            startClock()
+        } else {
+            picked = nil
             isExpanded = false
             sheet = nil
+            stopClock()
         }
-        if snapshot?.current != nil { startClock() } else { stopClock() }
+    }
+
+    /// No titles: the log can be copied out of the app.
+    private func logPresence(_ isShown: Bool) {
+        let state = !isShown ? "hidden" : presence.isWaiting ? "kept" : "shown"
+        let reason = PlayerPresence.missing(in: snapshot).map { ": \($0.rawValue)" } ?? ""
+        log("\(state)\(reason) items=\(snapshot?.items.count ?? -1) position=\(snapshot?.position ?? -1) " +
+            "open=\(snapshot?.playerOpen == true ? 1 : 0)")
+    }
+
+    /// Asks the page instead of waiting for its next report.
+    private func reread() {
+        rereadAt = Date()
+        Task {
+            // No answer says nothing about the page's player.
+            if let json = await page.text(.snapshot) { receive(PlayerSnapshot(json: json)) }
+        }
     }
 
     /// The page is gone; the next snapshot brings everything back.
     func pageLost() {
         presses += 1
         snapshot = nil
+        presence = PlayerPresence()
+        presenceTask?.cancel()
         picked = nil
         isExpanded = false
         sheet = nil
         openTask?.cancel()
+        openTask = nil
         // A new page starts with its own player shown.
         isPageHidden = false
         clock = PlayerClock()
@@ -69,16 +122,27 @@ final class PlayerModel: ObservableObject {
     private func pageOpenedPlayer() {
         openTask?.cancel()
         openTask = Task {
-            for _ in 0..<50 where snapshot?.current == nil {
+            var hasExpanded = false
+            // After quick picks the queue can stay empty while the song plays.
+            for _ in 0..<25 {
+                if snapshot?.current != nil, !hasExpanded {
+                    hasExpanded = true
+                    isExpanded = true
+                }
+                if snapshot?.row != nil { break }
                 try? await Task.sleep(for: .milliseconds(200))
                 guard !Task.isCancelled else { return }
             }
-            guard snapshot?.current != nil else { return }
-            isExpanded = true
             try? await Task.sleep(for: .seconds(1))
-            guard !Task.isCancelled, snapshot?.playerOpen == true else { return }
-            closePagePlayer()
+            guard !Task.isCancelled else { return }
+            openTask = nil
+            if snapshot?.current != nil, snapshot?.playerOpen == true { closePagePlayer() }
         }
+    }
+
+    /// The page's player is invisible but covers the page, so it can't stay open behind the mini bar.
+    private func uncoverPage() {
+        if openTask == nil, presence.song != nil, snapshot?.playerOpen == true { closePagePlayer() }
     }
 
     private func showPagePlayer(_ shown: Bool) {
@@ -102,7 +166,8 @@ final class PlayerModel: ObservableObject {
 
     // MARK: What is shown
 
-    var song: PlayerSnapshot.Song? { picked ?? snapshot?.current }
+    /// `nil`: the web player is shown.
+    var song: PlayerSnapshot.Song? { picked ?? presence.song }
     /// Unknown for a song the page doesn't have yet.
     var rating: PlayerSnapshot.Like? { picked == nil || picked?.videoId == snapshot?.current?.videoId ? snapshot?.like : nil }
     var queueName: String { snapshot.map { $0.context.isEmpty ? "Up next" : $0.context } ?? "" }
@@ -249,6 +314,9 @@ final class PlayerModel: ObservableObject {
         let before = presses
         guard let state = await page.decode(WebNowPlaying.self, from: .nowPlaying), before == presses,
               !native.ownsPlayback else { return }
+        // A report was missed. The song can also be the page's other version of it, so not every time.
+        if !state.videoId.isEmpty, state.videoId != snapshot?.current?.videoId,
+           Date().timeIntervalSince(rereadAt) > 5 { reread() }
         clock = PlayerClock(position: state.elapsed, duration: state.duration, isPlaying: state.playing,
                             isMoving: state.playing && !state.buffering, at: Date())
     }

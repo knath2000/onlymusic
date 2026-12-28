@@ -111,7 +111,7 @@ Object.defineProperty(globalThis, 'navigator', {
 const code = fs.readFileSync(process.argv[2], 'utf8');
 vm.runInThisContext(code, { filename: 'music.js' });
 
-assert.ok(messages.some((m) => m.type === 'scriptInstalled' && m.script === 'music' && m.version === '0.6.0'), 'scriptInstalled posted');
+assert.ok(messages.some((m) => m.type === 'scriptInstalled' && m.script === 'music' && m.version === '0.6.1'), 'scriptInstalled posted');
 const api = window.__onlymusic;
 assert.ok(api, 'api global set');
 assert.equal(api.hasPlayerApi(), true, 'playerApi found');
@@ -121,6 +121,7 @@ assert.equal(s.videoId, 'abc12345678');
 assert.equal(s.title, 'Test Song');
 assert.equal(s.playing, true);
 assert.equal(s.hasPlayerApi, true);
+assert.equal(s.started, true);
 
 assert.equal(api.play(), true);
 assert.equal(calls.playVideo, 1);

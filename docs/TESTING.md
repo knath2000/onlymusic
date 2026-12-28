@@ -168,6 +168,23 @@ the same for the sound:
 
 ---
 
+### 2026-12-28 — the player disappeared (build 10)
+
+- **Reported on build 8:** after skipping, a song change or locking, the full player and the mini bar were gone
+  until a restart; picking another song showed a black screen. The lock-screen controls worked.
+- **Reproduced in the simulator:** play the 10th song of a queue, then pick a song from a list. The page fills a
+  new queue but keeps position 9, so there was no current song, while the page's own player stayed hidden.
+- **Not reproduced:** the player going away from a skip or a lock alone. 25 song changes in the simulator, 7 of
+  them in the background, never lost the song. A skip or a lock after such a pick would look the same.
+- **Also found:** after two quick picks the page's hidden player stayed open and covered the page in black.
+- **Fixed, simulator, signed out:** the same picks, two picks within 0.3–0.9 s, pause and play; and with taps:
+  minimise, pick another song from the list, minimise, pause in the mini bar.
+- Scripts and Swift checks pass; device build compiles.
+- **Open on the iPhone:** pick songs from a list while one plays; skip 10 songs; let 3 end; lock and unlock 5
+  times; next on the lock screen.
+
+---
+
 ## 1. Install, page load, sign-in (Phase 1 — installed and in use; record rows)
 
 | # | Step | Expected |

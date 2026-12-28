@@ -59,7 +59,9 @@ final class BrowserController: NSObject {
         self.webView = webView
         self.page = page
         self.native = native
-        player = PlayerModel(page: page, native: native)
+        player = PlayerModel(page: page, native: native) { [weak diagnostics] in
+            diagnostics?.log($0, script: "player")
+        }
         backgroundKeeper = keeper
         recovery = PageRecovery(webView: webView, page: page, diagnostics: diagnostics) { [weak keeper] in
             keeper?.pageDidRestore()

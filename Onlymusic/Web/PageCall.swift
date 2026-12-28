@@ -113,6 +113,8 @@ nonisolated extension PageCall {
 // MARK: player.js
 
 nonisolated extension PageCall {
+    /// JSON for `PlayerSnapshot`.
+    static let snapshot = PageCall(.player, "snapshot")
     static let toggleShuffle = PageCall(.player, "toggleShuffle")
     static let cycleRepeat = PageCall(.player, "cycleRepeat")
     static let toggleAutoplay = PageCall(.player, "toggleAutoplay")

@@ -1,14 +1,14 @@
 import SwiftUI
 
 /// The native player over the web view: the full player, or the mini bar exactly where the page has
-/// its own. Shown only while the page can be read; touches elsewhere reach the page.
+/// its own. Shown only while `PlayerModel` has a song; touches elsewhere reach the page.
 struct NativePlayerView: View {
     @ObservedObject var model: PlayerModel
     /// How far the full player is pulled away from where it rests, down being positive.
     @State private var pull = 0.0
 
     var body: some View {
-        if let snapshot = model.snapshot, snapshot.playerVisible, let song = model.song {
+        if let song = model.song {
             GeometryReader { area in
                 let insets = area.safeAreaInsets
                 let height = area.size.height + insets.top + insets.bottom
@@ -17,7 +17,7 @@ struct NativePlayerView: View {
                 let shown = 1 - offset / height
                 ZStack(alignment: .top) {
                     MiniPlayerBar(model: model, song: song, isShown: shown < 1)
-                        .frame(height: max(56, snapshot.bar?.height ?? 64))
+                        .frame(height: max(56, model.snapshot?.bar?.height ?? 64))
                         // Not the stack's height, which is the full player's.
                         .frame(height: area.size.height, alignment: .bottom)
                         .opacity(1 - min(1, shown * 4))

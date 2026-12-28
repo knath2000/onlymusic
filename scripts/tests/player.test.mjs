@@ -115,6 +115,13 @@ function makePage({ host = 'music.youtube.com', top = true } = {}) {
     addEventListener() {},
   };
   window.top = top ? window : {};
+  page.play = (state, metadata = {}) => {
+    window.__onlymusic = { getState: () => state, nowPlaying: () => JSON.stringify(metadata) };
+  };
+  window.MutationObserver = class {
+    constructor(changed) { page.attributesChanged = changed; }
+    observe(element, options) { page.watched = options.attributeFilter; }
+  };
   page.answers = {};
   vm.runInNewContext(code, {
     window, location: { hostname: host },
@@ -171,7 +178,7 @@ page.state.queue.header = page.state.queue.steeringChips = page.state.queue.auto
 s = page.snapshot();
 assert.deepEqual([s.ready, s.bar, s.context, s.chips.length, s.upcoming.length, s.hasLyrics], [true, null, '', 0, 0, false], 'optional parts may be missing');
 page.state.queue.selectedItemIndex = 9;
-assert.equal(page.snapshot().currentKey, '', 'nothing playing');
+assert.deepEqual([page.snapshot().currentKey, page.snapshot().loaded], ['', null], 'nothing playing');
 page.state.queue = undefined;
 assert.equal(page.snapshot().ready, false, 'no queue: not ready');
 page.state = { get queue() { throw new TypeError('changed'); } };
@@ -180,6 +187,47 @@ page.snapshot();
 assert.equal(page.messages.filter((m) => m.type === 'log').length, 1, 'the same problem is logged once');
 assert.equal(page.api.toggleShuffle(), true);
 assert.equal(page.api.play('q0:one'), false, 'an action on a changed page answers false');
+
+// A song picked in the page: it fills a new queue but keeps the old position until the song after it
+// (seen in the page, 2026-12-28). Its rows and its player know better.
+{
+  const picked = makePage();
+  const queue = picked.state.queue;
+  const select = (place) => queue.items.forEach((entry, index) => { inner(entry).selected = index === place; });
+  const now = () => { const seen = picked.snapshot(); return [seen.currentKey, seen.loaded && seen.loaded.videoId, seen.playerVisible]; };
+  queue.selectedItemIndex = 9;
+  select(0);
+  assert.deepEqual(now(), ['q0:one', null, true], 'the marked row, not a position outside the queue');
+  queue.selectedItemIndex = 2;
+  assert.deepEqual(now(), ['q0:one', null, true], 'the marked row, not another song at the old position');
+  picked.api.move('q0:one', 2);
+  assert.deepEqual(picked.take(), [], 'moving it leaves the position right by chance');
+  assert.equal(picked.snapshot().currentKey, 'q2:one');
+  select(1);
+  picked.api.like();
+  assert.deepEqual(picked.take(), [], 'likes the marked song: it has no button here');
+
+  select(-1);
+  queue.selectedItemIndex = 9;
+  picked.play({ videoId: 'two', title: 'Song two', artist: 'Artist' });
+  assert.equal(picked.snapshot().currentKey, `q${queue.items.map((entry) => inner(entry).videoId).indexOf('two')}:two`, "no mark: the loaded song's row");
+
+  queue.items = [];
+  picked.play({ videoId: 'new', title: 'New song', artist: 'Someone' }, { title: 'New song', artwork: 'cover' });
+  assert.deepEqual(picked.snapshot().loaded, { key: 'p0:new', videoId: 'new', title: 'New song', artist: 'Someone', subtitle: 'Someone',
+    length: '', artwork: 'cover', hasVideo: false }, 'no row yet: what the player has loaded');
+  assert.equal(picked.snapshot().currentKey, 'p0:new');
+  picked.play({ videoId: 'new', title: 'New song', artist: 'Someone' }, { title: 'Old song', artwork: 'old cover' });
+  assert.equal(picked.snapshot().loaded.artwork, '', "not the last song's cover");
+  assert.equal(picked.api.menu('p0:new'), '[]', 'it has no menu');
+
+  picked.attributes.layout.clear();
+  assert.equal(picked.snapshot().playerVisible, true, "the page's open player counts as visible");
+  picked.attributes.page.clear();
+  assert.equal(picked.snapshot().playerVisible, false);
+  picked.play({ videoId: 'new', title: 'New song', artist: 'Someone', started: true });
+  assert.equal(picked.snapshot().playerVisible, true, 'so does one with a song playing or paused');
+}
 
 // Reporting
 page = makePage();
@@ -194,6 +242,12 @@ page.subscribers[0](); page.subscribers[0]();
 page.wait(200);
 assert.equal(page.posted().length, 2, 'one message for several changes in a row');
 assert.equal(JSON.parse(page.posted()[1].snapshot).shuffle, true);
+page.attributes.layout.clear();
+page.attributes.page.clear();
+page.attributesChanged();
+page.wait(200);
+assert.equal(JSON.parse(page.posted()[2].snapshot).playerVisible, false, 'the page hides its player without changing its store');
+assert.deepEqual([...page.watched], ['player-visible', 'player-page-open']);
 
 // Actions
 for (const [name, pressed] of [['toggleShuffle', 'shuffle'], ['cycleRepeat', 'repeat'], ['toggleAutoplay', 'autoplay'],

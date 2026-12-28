@@ -15,7 +15,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.6.0';
+  var VERSION = '0.6.1';
   var SCRIPT = 'music';
 
   function post(payload) {
@@ -136,6 +136,8 @@
       currentTime: 0,
       duration: 0,
       playing: false,
+      // Playing, paused or waiting for data; not ended, stopped or never started.
+      started: false,
       rate: 1,
       hasPlayerApi: !!p
     };
@@ -164,6 +166,7 @@
         if (typeof p.getPlayerState === 'function') {
           var ps = Number(p.getPlayerState());
           out.playing = ps === 1;
+          out.started = ps >= 1 && ps <= 3;
         }
       } catch (e) {}
     }

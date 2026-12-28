@@ -210,12 +210,15 @@ Later milestones are designed in [NATIVE_AUDIO.md](NATIVE_AUDIO.md). Rules that 
 `NativePlayerView` lies over the web view and knows only `PlayerModel`, so it is the same for web and
 native sound. Layout and icons follow the YouTube Music iOS app; the icons are redrawn, not copied.
 
-- **When it shows:** only with a readable snapshot that has a current song. Otherwise the page's own
-  player shows, as before.
+- **When it shows:** while `PlayerPresence` has a song. The page's player is hidden only then, so one of the
+  two is always on screen. If the song goes missing, the last one stays for 3 s before the web player returns.
+- **Missed reports:** the page is read again when the app becomes active, and when the page plays another song
+  than the one shown. The log has a `player` line, without titles, each time the player is shown, kept or hidden.
 - **The page's player** is made invisible (`showNative`) but keeps its place. The native mini bar sits
   exactly on the page's bar.
 - **A song opened in the page** opens the page's player. The native one opens instead, and the page's is
   closed a second later: closing it before the page has the song cancels the song.
+  It is closed after every pick, and when the native player shrinks: invisible, it still covers the page.
 - **Rows the page answers** (album, artist, save, credits, report, sign-in) shrink the player first, so
   the page or its dialog is visible.
 - **A song picked in the native player** is shown at once and kept until the page has it.

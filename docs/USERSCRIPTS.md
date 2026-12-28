@@ -131,7 +131,7 @@ page load.
 
 ---
 
-## 3. `music.js` v0.6.0
+## 3. `music.js` v0.6.1
 
 - **Injection:** document start, top frame only. Only acts on `music.youtube.com`; elsewhere it
   only announces itself.
@@ -288,7 +288,7 @@ Sweeps are debounced (250 ms) with at least 800 ms between runs; triggered by `D
 
 ---
 
-## 5. `player.js` v0.2.0
+## 5. `player.js` v0.3.0
 
 - **Injection:** document start, top frame only. Only acts on `music.youtube.com`.
 - **Global:** `window.__onlymusicPlayer`. Swift side: `Onlymusic/Player/PlayerModel.swift`.
@@ -299,7 +299,16 @@ Sweeps are debounced (250 ms) with at least 800 ms between runs; triggered by `D
 ### 5.1 Snapshot
 
 `snapshot()` is JSON for `PlayerSnapshot`, read from `ytmusic-app.getState()`. It is posted as
-`playerSnapshot` 120 ms after the page's store changes, and only if it differs from the last one.
+`playerSnapshot` 120 ms after the page's store or its layout's player marks change, and only if it differs
+from the last one.
+
+- **The current song** is the queue row the page has marked `selected`. `selectedItemIndex` isn't enough: for a
+  song picked in the page it keeps its old value until the next song, so it can point past the end of the new
+  queue or at another song. Without a mark, the row of the song the player has loaded is used.
+- **`loaded`** is the player's song while it has no row (`p0:…`), such as in the half second before a new
+  queue arrives. It has no menu.
+- **`playerVisible`** is the layout's `player-visible` mark, or a song that is playing, paused or in the page's
+  open player: songs picked quickly can lose the mark.
 
 - A song's `key` is its section, place and video ID (`q0:…` queue, `a0:…` songs autoplay adds). It still
   finds the song after the queue has moved.
@@ -318,7 +327,7 @@ All answer whether they could be done: `play(key)`, `move(key, to)`, `selectChip
   `runMenu` makes the page's own row off screen and presses it. The row stays 8 s to hear the answer.
 - Left out of `menu`: Download, and "Remove from playlist" for YouTube's own mixes.
 - **Reordering and removing:** the page doesn't update its current place in the queue, so `move` and
-  `runMenu` do. After a removal it could point past the end, and the player disappeared.
+  `runMenu` do. After a removal it could point past the end.
 - **`showNative(on)`** hides the page's player and mini bar with CSS. They keep their place.
 - With repeat-all and one song in the queue, the page's Next does nothing. That is YouTube Music's rule.
 

@@ -12,7 +12,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.2.0';
+  var VERSION = '0.3.0';
   var SCRIPT = 'player';
 
   function post(payload) {
@@ -103,6 +103,49 @@
 
   function present(value) { return !!value; }
 
+  function musicScript() { return window.__onlymusic || null; }
+
+  /** What the page's player has loaded: `{ videoId, title, artist, started }`. */
+  function loadedTrack() {
+    try {
+      var track = musicScript().getState();
+      return track && track.videoId ? track : null;
+    } catch (e) { return null; }
+  }
+
+  /**
+   * The current song's place in the queue, or -1. For a song picked in the page `selectedItemIndex`
+   * keeps its old value until the song after it, so the row the page has marked comes first.
+   */
+  function currentPlace(queue) {
+    var songs = queue.items.map(songOf);
+    var marked = songs.findIndex(function (song) { return !!song && song.selected === true; });
+    if (marked >= 0) { return marked; }
+    var track = loadedTrack();
+    var there = songs[queue.selectedItemIndex];
+    if (there && (!track || there.videoId === track.videoId)) { return queue.selectedItemIndex; }
+    var loaded = track ? songs.findIndex(function (song) { return !!song && song.videoId === track.videoId; }) : -1;
+    return loaded >= 0 || !there ? loaded : queue.selectedItemIndex;
+  }
+
+  /** The loaded track as a song, for the moment it has no row in the queue. */
+  function songWithoutRow(track) {
+    if (!track || !track.title) { return null; }
+    var shown = {};
+    try { shown = JSON.parse(musicScript().nowPlaying()); } catch (e) { /* without a cover */ }
+    return {
+      key: 'p0:' + track.videoId,
+      videoId: String(track.videoId),
+      title: String(track.title),
+      artist: String(track.artist || ''),
+      subtitle: String(track.artist || ''),
+      length: '',
+      // The page's media session can still be the last song's.
+      artwork: shown.title === track.title ? String(shown.artwork || '') : '',
+      hasVideo: false
+    };
+  }
+
   /** The song a key names, also after the queue has moved it. */
   function lookUp(key) {
     var match = /^([qa])(\d+):(.+)$/.exec(String(key));
@@ -173,13 +216,20 @@
     var queue = state && state.queue;
     if (!queue || !Array.isArray(queue.items)) { return { ready: false }; }
     var items = queue.items.map(describe('q'));
-    var current = items[queue.selectedItemIndex] || null;
+    var track = loadedTrack();
+    var row = items[currentPlace(queue)] || null;
+    var loaded = row ? null : songWithoutRow(track);
+    var current = row || loaded;
     var layout = find('ytmusic-app-layout');
     var page = find('ytmusic-player-page');
+    var open = !!(page && page.hasAttribute('player-page-open'));
     return {
       ready: true,
       signedIn: !!(window.ytcfg && window.ytcfg.get && window.ytcfg.get('LOGGED_IN')),
       currentKey: current ? current.key : '',
+      loaded: loaded,
+      // For the log: the page's own number, which can be wrong.
+      position: Number(queue.selectedItemIndex),
       items: items.filter(present),
       upcoming: (queue.automixItems || []).map(describe('a')).filter(present),
       context: text((queue.header || {}).subtitle),
@@ -190,8 +240,9 @@
       like: current ? likeStatus(state, current.videoId) : 'INDIFFERENT',
       hasLyrics: !!lyricsId(state),
       hasComments: !!commentsToken(state),
-      playerOpen: !!(page && page.hasAttribute('player-page-open')),
-      playerVisible: !!(layout && layout.hasAttribute('player-visible')),
+      playerOpen: open,
+      // The page can lose this mark with a song playing or paused, when songs are picked quickly.
+      playerVisible: !!(layout && layout.hasAttribute('player-visible')) || !!(track && (open || track.started)),
       bar: barFrame()
     };
   }
@@ -245,7 +296,7 @@
 
   function pressLike(method) {
     var state = pageState();
-    var current = songOf(state.queue.items[state.queue.selectedItemIndex]);
+    var current = songOf(state.queue.items[currentPlace(state.queue)]);
     var button = all(document, 'ytmusic-like-button-renderer').filter(function (element) {
       var data = dataOf(element);
       return !!(current && data && data.target && data.target.videoId === current.videoId);
@@ -288,7 +339,7 @@
   /** The page removes a song a moment after its row is pressed. */
   function keepPlaceAfterRemoval() {
     var queue = pageState().queue;
-    var playing = queue.items[queue.selectedItemIndex];
+    var playing = queue.items[currentPlace(queue)];
     var length = queue.items.length;
     var checks = 0;
     var timer = setInterval(function () {
@@ -310,7 +361,7 @@
     var from = items.map(songOf).indexOf(song);
     if (from < 0 || !(to >= 0 && to < items.length) || !queue || typeof queue.onDrop !== 'function') { return false; }
     if (from === to) { return true; }
-    var playing = items[pageState().queue.selectedItemIndex];
+    var playing = items[currentPlace(pageState().queue)];
     var wrapper = items[from].playlistPanelVideoWrapperRenderer;
     var children = items.map(function () { return null; });
     var dropped = { data: wrapper || song, parentElement: { children: children } };
@@ -443,7 +494,7 @@
 
   function currentVideoId() {
     var state = pageState();
-    var song = state && songOf(state.queue.items[state.queue.selectedItemIndex]);
+    var song = state && songOf(state.queue.items[currentPlace(state.queue)]);
     return song ? String(song.videoId) : '';
   }
 
@@ -563,11 +614,20 @@
     if (reportTimer === null) { reportTimer = setTimeout(report, SETTLE_MS); }
   }
 
+  /** The page shows, hides and opens its player without always changing its store. */
+  function watchLayout() {
+    var layout = find('ytmusic-app-layout');
+    if (!layout || typeof window.MutationObserver !== 'function') { return; }
+    new window.MutationObserver(scheduleReport)
+      .observe(layout, { attributes: true, attributeFilter: ['player-visible', 'player-page-open'] });
+  }
+
   function connect() {
     try {
       if (!store() || !pageState()) { return false; }
       store().subscribe(scheduleReport);
       window.addEventListener('resize', scheduleReport);
+      watchLayout();
       scheduleReport();
       return true;
     } catch (e) { return false; }
