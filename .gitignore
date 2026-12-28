@@ -16,3 +16,6 @@ xcuserdata/
 # Local secrets / notes
 Secrets.xcconfig
 *.local.md
+
+# Local issue tracker (the GitHub repo is public)
+.scratch/
