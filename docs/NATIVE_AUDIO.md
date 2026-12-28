@@ -281,8 +281,8 @@ trimming information, so N2 must measure whether gaps are inaudible.
 
 ### 5.3 Native player for every song (in progress)
 
-Planned: a native player screen, and native sound that carries on through the queue. Built so far: the
-page's data (`player.js`, `PlayerModel`), without a screen.
+Built: the native player's screens (ARCHITECTURE §8), over the web player's sound. Planned: native sound
+that carries on through the queue.
 
 Tried in a throwaway copy, simulator, signed out, 2026-12-27, with a test tone as native's sound:
 

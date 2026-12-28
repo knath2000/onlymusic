@@ -9,6 +9,7 @@ Onlymusic is a **web-native wrapper** for YouTube Music: `music.youtube.com`'s m
 │ OnlymusicApp                                                                  │
 │  └─ PlaybackAudioSession.configure()      non-mixable playback, inactive       │
 │  └─ ContentView ─ WebViewContainer ─ BrowserController                         │
+│       └─ NativePlayerView over it, shown from PlayerModel (§8)                 │
 │                                                                               │
 │ BrowserController (@MainActor, NSObject)                                      │
 │  ├─ owns rootView + single WKWebView (music.youtube.com)                       │
@@ -37,7 +38,7 @@ Onlymusic is a **web-native wrapper** for YouTube Music: `music.youtube.com`'s m
 
 | Concern | Owner | Why |
 | --- | --- | --- |
-| Home, search, library, playlists, queue, lyrics, sign-in | YouTube Music mobile web app | Zero UI work; account data and recommendations come for free; YTM already has a persistent player bar and queue, so no miniplayer/watch page is needed. |
+| Home, search, library, playlists, queue, lyrics, sign-in | YouTube Music mobile web app | Zero UI work; account data and recommendations come for free; the player's screens are native (§8) and read the queue and lyrics from the page. |
 | Streaming (SABR, UMP, PoToken, signatures) | YouTube Music web player (`WEB_REMIX`) | The page has the tokens and player JS. A third-party extractor cannot keep up; native AVPlayer is deferred to a later phase with web fallback. |
 | No player ads | `adblock.js` (player/feed response pruning) + `adblock-rules.json` + fallback dismissals | The player only schedules ads when its response contains ad fields. Pruning before the player reads the response removes the ad break at the source; host rules and DOM cleanup are supporting layers. |
 | Background audio | `PlaybackAudioSession` + `BackgroundPlaybackKeeper` + `background.js` | WebKit needs the `.playback` session and `audio` background mode; the page must believe it is visible; native undoes the system transition pauses while the app is leaving. |
@@ -75,7 +76,7 @@ Scripts are plain `.js` files in `Onlymusic/Scripts/`, copied into the bundle as
 | 1 | `adblock.js` v0.5.0 | document start | all | Hook `fetch`/XHR/`JSON.parse`/`ytInitialPlayerResponse`/`ytInitialData`; prune ad keys from player/feed/next responses; dismiss enforcement and still-watching prompts; report prune counters. Host-gated to `youtube.com` (includes `music.youtube.com`). |
 | 2 | `background.js` v0.6.1 | document start | all | Visibility spoof, swallowed lifecycle events, 3 s transition window, pause net, stall watchdog, audio-interruption gating; exposes `window.__onlymusicBg` (top YouTube frame only). Forked from Onlyu with namespace rename only. |
 | 3 | `music.js` v0.6.0 | document start | top frame only | YTM glue: player transport on `window.__onlymusic` (playerApi first, video/DOM fallback), `remoteNext`/`remotePrevious`, affirmative-click for “Are you there?”/still-listening prompts, `_lact` heartbeat every 60 s, throttled player state diagnostics. Only acts on `music.youtube.com`. |
-| 4 | `player.js` v0.1.0 | document start | top frame only | The page's queue, menus, lyrics and comments for the native player, and its controls by name (USERSCRIPTS §5). Not shown on screen yet. |
+| 4 | `player.js` v0.2.0 | document start | top frame only | The page's queue, menus, lyrics and comments for the native player, and its controls by name (USERSCRIPTS §5). Hides the page's own player. |
 | 5 | `ui-cleanup.js` v0.1.0 | document end | all | CSS-hide YTM promo/upsell/install renderers and leftover ad containers; hide short CTA links/buttons by whole-label match (“Open in app”, “Get YouTube Music Premium”); force `<html dark>`. Only acts on `music.youtube.com`. |
 
 Rules for every module:
@@ -204,6 +205,21 @@ Later milestones are designed in [NATIVE_AUDIO.md](NATIVE_AUDIO.md). Rules that 
   internals, so native never depends on it: if it can't be connected, only the bar is wrong.
 - **Browse stays web**: the page decides what plays. On any failure the web player takes over.
 
+### Native player screens
+
+`NativePlayerView` lies over the web view and knows only `PlayerModel`, so it is the same for web and
+native sound. Layout and icons follow the YouTube Music iOS app; the icons are redrawn, not copied.
+
+- **When it shows:** only with a readable snapshot that has a current song. Otherwise the page's own
+  player shows, as before.
+- **The page's player** is made invisible (`showNative`) but keeps its place. The native mini bar sits
+  exactly on the page's bar.
+- **A song opened in the page** opens the page's player. The native one opens instead, and the page's is
+  closed a second later: closing it before the page has the song cancels the song.
+- **Rows the page answers** (album, artist, save, credits, report, sign-in) shrink the player first, so
+  the page or its dialog is visible.
+- **A song picked in the native player** is shown at once and kept until the page has it.
+
 ## 9. Data that survives app updates
 
 Cookies/storage in `.default()` data store keep Google sign-in, library, history and YTM preferences. There is no native queue or settings store yet (YTM's own queue is used). Diagnostics is in-memory only. Sleep timer and any user settings would live in `Application Support/Onlymusic/` as JSON, following Onlyu's `QueueStore` pattern.
@@ -212,7 +228,7 @@ Cookies/storage in `.default()` data store keep Google sign-in, library, history
 
 ```
 Onlymusic/App/OnlymusicApp.swift            @main; configures audio session
-Onlymusic/App/ContentView.swift             single web view + diagnostics sheet
+Onlymusic/App/ContentView.swift             web view, native player over it, diagnostics sheet
 Onlymusic/App/BrowserModel.swift            owns DiagnosticsStore + BrowserController
 Onlymusic/App/PlaybackAudioSession.swift    single stable non-mixable playback session
 Onlymusic/App/BackgroundPlaybackKeeper.swift notification-driven background lifecycle
@@ -237,13 +253,21 @@ Onlymusic/Playback/NativeSession.swift      everything belonging to one native t
 Onlymusic/Playback/PlayIntent.swift         whether the user wants sound; real presses and stray ones
 Onlymusic/Player/PlayerModel.swift          the player as native screens see it, web or native sound
 Onlymusic/Player/PlayerSnapshot.swift       what player.js read from the page, and the clock
+Onlymusic/Player/NativePlayerView.swift     full player and mini bar over the page, and the drags between them
+Onlymusic/Player/MiniPlayerBar.swift        the closed player
+Onlymusic/Player/PlayerControls.swift       scrubber, buttons, pills, AirPlay
+Onlymusic/Player/TrackMenuSheet.swift       a song's ⋮ menu
+Onlymusic/Player/QueueSheet.swift           queue and autoplay
+Onlymusic/Player/PlayerSheets.swift         lyrics, comments, and what the sheets share
+Onlymusic/Player/ArtworkStore.swift         covers and the background colour
+Onlymusic/Assets.xcassets/Player/           the player's icons (24 pt, vector)
 Onlymusic/Bridge/BridgeMessage.swift        typed page→native payloads
 Onlymusic/Features/DiagnosticsStore.swift   ring buffer, script/stats state, snapshot
 Onlymusic/Features/DiagnosticsView.swift    hidden diagnostics sheet
 Onlymusic/Support/Log.swift                 log levels and os_log categories (com.knath88.onlymusic)
 Onlymusic/Support/BackgroundTaskHold.swift  one background task that always ends
 Onlymusic/Support/NotificationObservers.swift main-actor observers that end with their owner
-Onlymusic/Scripts/adblock.js, background.js, music.js, ui-cleanup.js
+Onlymusic/Scripts/adblock.js, background.js, music.js, player.js, ui-cleanup.js
 Onlymusic/Resources/adblock-rules.json
 scripts/tests/swift-checks/                 Mac checks of the Swift files without UIKit or WebKit
 ```

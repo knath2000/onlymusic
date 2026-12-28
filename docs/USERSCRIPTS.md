@@ -288,7 +288,7 @@ Sweeps are debounced (250 ms) with at least 800 ms between runs; triggered by `D
 
 ---
 
-## 5. `player.js` v0.1.0
+## 5. `player.js` v0.2.0
 
 - **Injection:** document start, top frame only. Only acts on `music.youtube.com`.
 - **Global:** `window.__onlymusicPlayer`. Swift side: `Onlymusic/Player/PlayerModel.swift`.
@@ -312,18 +312,22 @@ Sweeps are debounced (250 ms) with at least 800 ms between runs; triggered by `D
 
 All answer whether they could be done: `play(key)`, `move(key, to)`, `selectChip(index)`, `saveQueue()`,
 `toggleShuffle()`, `cycleRepeat()` (none → all → one), `toggleAutoplay()`, `like()`, `dislike()`,
-`closePlayer()`, `menu(key)` (JSON rows) and `runMenu(key, id)`.
+`closePlayer()`, `showNative(on)`, `menu(key)` (JSON rows) and `runMenu(key, id)`.
 
 - **Menu rows:** running a row's endpoint isn't enough (Play next does nothing that way), so
   `runMenu` makes the page's own row off screen and presses it. The row stays 8 s to hear the answer.
 - Left out of `menu`: Download, and "Remove from playlist" for YouTube's own mixes.
-- **Reordering:** the page's drop handler doesn't update its current place in the queue, so `move` does.
+- **Reordering and removing:** the page doesn't update its current place in the queue, so `move` and
+  `runMenu` do. After a removal it could point past the end, and the player disappeared.
+- **`showNative(on)`** hides the page's player and mini bar with CSS. They keep their place.
 - With repeat-all and one song in the queue, the page's Next does nothing. That is YouTube Music's rule.
 
 ### 5.3 Lyrics and comments
 
 `lyrics()` and `comments()` answer a promise of JSON, or `''`. One request per song each; a failure isn't
-kept. The comments answer has the count. No source for a song's like count was found.
+kept. The comments answer has the count.
+The page's links to both follow the song about 0.7 s late, so they wait until the comments token holds the
+current song's ID (5 s at most). No source for a song's like count was found.
 
 ---
 

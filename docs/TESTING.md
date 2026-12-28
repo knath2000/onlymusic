@@ -137,6 +137,19 @@ Record pass/fail and the diagnostics snapshot (`Copy diagnostics`) for any failu
 
 ---
 
+### 2026-12-27 — player screens over web sound (no build number yet)
+
+- Scripts and Swift checks pass; device build compiles.
+- **Simulator, signed out, real page (iPhone 18 Pro):** a song opened in the page, and a second one while it
+  plays; mini bar, and dragging between it and the full player; seek, pause; swiping the cover; menu, Add to
+  queue, Go to album; queue: pick, reorder, remove; lyrics, comments; Like asks to sign in.
+- **iPhone SE size:** the cover shrinks and everything fits; Next and Shuffle in a playlist.
+- **Found and fixed here:** closing the page's player too early cancelled the song; removing an earlier song
+  made the player disappear; lyrics and comments could be the last song's just after a change.
+- **Not tested:** anything on the iPhone or signed in; AirPlay; VoiceOver; large text.
+
+---
+
 ## 1. Install, page load, sign-in (Phase 1 — installed and in use; record rows)
 
 | # | Step | Expected |

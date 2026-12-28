@@ -257,6 +257,11 @@ extension BrowserController: WKNavigationDelegate {
         recovery.recover(fallback: Self.startURL)
     }
 
+    /// Another document, such as Google's sign-in: what was read from the old one is over.
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        player.pageLost()
+    }
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         diagnostics.notePageFinished(url: webView.url?.absoluteString)
         hasLoadedPage = true

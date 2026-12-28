@@ -12,7 +12,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.1.0';
+  var VERSION = '0.2.0';
   var SCRIPT = 'player';
 
   function post(payload) {
@@ -278,9 +278,30 @@
     return !!element && press(element.querySelector('a') || element);
   });
 
+  /** The page keeps its place in the queue as a number, which can hold another song after an edit. */
+  function keepPlace(playing) {
+    var queue = pageState().queue;
+    var place = queue.items.indexOf(playing);
+    if (place >= 0 && place !== queue.selectedItemIndex) { store().dispatch({ type: 'SET_INDEX', payload: place }); }
+  }
+
+  /** The page removes a song a moment after its row is pressed. */
+  function keepPlaceAfterRemoval() {
+    var queue = pageState().queue;
+    var playing = queue.items[queue.selectedItemIndex];
+    var length = queue.items.length;
+    var checks = 0;
+    var timer = setInterval(function () {
+      var now = pageState().queue;
+      checks++;
+      if (now.items.length === length && now.items.indexOf(playing) >= 0 && checks < REMOVAL_CHECKS) { return; }
+      clearInterval(timer);
+      if (now.items.length < length) { keepPlace(playing); }
+    }, REMOVAL_CHECK_MS);
+  }
+
   /**
-   * `to` is the song's place in the queue afterwards. The page works out the move from a drop, but
-   * keeps its current place in the queue, which then holds another song: that is put right here.
+   * `to` is the song's place in the queue afterwards. The page works out the move from a drop.
    */
   action('move', function (key, to) {
     var song = lookUp(key);
@@ -295,9 +316,29 @@
     var dropped = { data: wrapper || song, parentElement: { children: children } };
     children[to] = dropped;
     queue.onDrop({ detail: { dragEl: dropped } });
-    var after = pageState().queue;
-    var place = after.items.indexOf(playing);
-    if (place >= 0 && place !== after.selectedItemIndex) { store().dispatch({ type: 'SET_INDEX', payload: place }); }
+    keepPlace(playing);
+    return true;
+  });
+
+  // The native player covers the page's own. That one keeps its place, so the page's layout and its
+  // mini bar's position stay as they are. Dialogs are outside it and still show.
+  var HIDE_ID = 'onlymusic-native-player';
+  var HIDE_CSS = 'ytmusic-player-page, ytmusic-app-layout > ytmusic-player-bar' +
+    ' { opacity: 0 !important; pointer-events: none !important; }' +
+    // Out of VoiceOver's way too.
+    ' ytmusic-app-layout > ytmusic-player-bar, ytmusic-app-layout > ytmusic-player-bar *' +
+    ' { visibility: hidden !important; }';
+
+  action('showNative', function (on) {
+    var style = document.getElementById(HIDE_ID);
+    if (on && !style) {
+      style = document.createElement('style');
+      style.id = HIDE_ID;
+      style.textContent = HIDE_CSS;
+      (document.head || document.documentElement).appendChild(style);
+    } else if (!on && style) {
+      style.remove();
+    }
     return true;
   });
 
@@ -310,6 +351,9 @@
   };
   var ROW_READY_MS = 60;
   var ROW_LIFE_MS = 8000;
+  // Sooner than the next snapshot, and for up to three seconds.
+  var REMOVAL_CHECK_MS = 30;
+  var REMOVAL_CHECKS = 100;
 
   /** YouTube offers to edit its own mixes too, which nobody can. */
   function editsMix(data) {
@@ -360,7 +404,9 @@
   action('runMenu', function (key, id) {
     var song = lookUp(key);
     var row = song && menuRows(song).filter(function (item, index) { return index + ':' + item.icon === id; })[0];
-    return !!row && pressRow(row);
+    if (!row) { return false; }
+    if (row.icon === 'REMOVE') { keepPlaceAfterRemoval(); }
+    return pressRow(row);
   });
 
   function pressRow(row) {
@@ -382,6 +428,8 @@
   // ===========================================================================
 
   var COMMENT_LIMIT = 40;
+  var TAB_CHECK_MS = 200;
+  var TAB_CHECKS = 25;
 
   function request(endpoint, body) {
     body.context = window.ytcfg.get('INNERTUBE_CONTEXT');
@@ -399,10 +447,39 @@
     return song ? String(song.videoId) : '';
   }
 
+  /**
+   * The page's tabs follow the song about 0.7 s late, and lead to the last song's lyrics and comments
+   * until then. The comments token holds the ID of its song.
+   */
+  function tabsAreLate() {
+    try {
+      var queue = pageState().queue;
+      var token = commentsToken(pageState());
+      var inside = window.atob(decodeURIComponent(token).replace(/-/g, '+').replace(/_/g, '/'));
+      var current = currentVideoId();
+      if (!token || inside.indexOf(current) >= 0) { return false; }
+      return queue.items.concat(queue.automixItems || []).map(songOf).some(function (song) {
+        return !!song && inside.indexOf(song.videoId) >= 0;
+      });
+    } catch (e) { return false; }
+  }
+
+  function whenTabsFollow() {
+    return new Promise(function (resolve) {
+      var checks = 0;
+      (function check() {
+        var late = tabsAreLate();
+        if (!late || ++checks > TAB_CHECKS) { resolve(!late); } else { setTimeout(check, TAB_CHECK_MS); }
+      })();
+    });
+  }
+
   /** Remembers the last song's answer. A failure isn't kept, and answers ''. */
   function loader(name, identify, load) {
     var kept = null;
-    api[name] = function () {
+    api[name] = function () { return whenTabsFollow().then(function (follow) { return follow ? answer() : ''; }); };
+
+    function answer() {
       var id;
       try { id = identify(pageState()); } catch (e) { id = ''; }
       if (!id) { return Promise.resolve(''); }
@@ -416,7 +493,7 @@
         kept = entry;
       }
       return kept.answer;
-    };
+    }
   }
 
   // JSON `{ videoId, text, source }`.

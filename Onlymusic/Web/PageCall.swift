@@ -125,6 +125,8 @@ nonisolated extension PageCall {
     static let lyrics = PageCall(.player, "lyrics")
     static let comments = PageCall(.player, "comments")
 
+    /// Hides the page's own player while the native one is shown.
+    static func showNative(_ shown: Bool) -> PageCall { PageCall(.player, "showNative", .flag(shown)) }
     static func playSong(key: String) -> PageCall { PageCall(.player, "play", .text(key)) }
     static func selectChip(_ index: Int) -> PageCall { PageCall(.player, "selectChip", .integer(index)) }
 

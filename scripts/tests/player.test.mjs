@@ -28,7 +28,7 @@ const song = (id, type = 'MUSIC_VIDEO_TYPE_ATV') => ({ playlistPanelVideoRendere
 const inner = (entry) => entry.playlistPanelVideoRenderer || entry.playlistPanelVideoWrapperRenderer.primaryRenderer.playlistPanelVideoRenderer;
 
 function makePage({ host = 'music.youtube.com', top = true } = {}) {
-  const page = { messages: [], pressed: [], rows: [], now: 0, timers: [], subscribers: [], requests: [] };
+  const page = { messages: [], pressed: [], rows: [], now: 0, head: [], timers: [], subscribers: [], requests: [] };
   const chip = (title, isSelected) => ({ chipCloudChipRenderer: { text: runs(title), isSelected } });
   page.state = {
     queue: {
@@ -110,6 +110,7 @@ function makePage({ host = 'music.youtube.com', top = true } = {}) {
   };
   const window = {
     webkit: { messageHandlers: { onlymusic: { postMessage: (message) => page.messages.push(message) } } },
+    atob,
     ytcfg: { get: (name) => ({ LOGGED_IN: true, INNERTUBE_CONTEXT: { client: {} } })[name] },
     addEventListener() {},
   };
@@ -120,6 +121,8 @@ function makePage({ host = 'music.youtube.com', top = true } = {}) {
     document: {
       querySelector: (selector) => page.single[selector] || null,
       querySelectorAll: many,
+      getElementById: () => page.head.find((style) => !style.removed) || null,
+      head: { appendChild(style) { page.head.push(style); } },
       createElement: (name) => {
         const made = { name, style: {}, children: [], setAttribute() {}, appendChild(child) { made.children.push(child); },
           querySelector: () => null, click() { page.pressed.push(`${name}:${(made.data.text || made.data.defaultText).runs[0].text}`); },
@@ -209,6 +212,15 @@ assert.deepEqual(page.take(), ['play auto', 'play three']);
 page.single['ytmusic-player-controls'] = null;
 assert.equal(page.api.toggleShuffle(), false, 'missing controls');
 
+// The page's own player is hidden once, and comes back
+const hidden = () => page.head.filter((style) => !style.removed).length;
+assert.equal(page.api.showNative(true) && page.api.showNative(true), true);
+assert.equal(hidden(), 1);
+assert.match(page.head[0].textContent, /ytmusic-player-page/);
+page.api.showNative(false);
+page.api.showNative(false);
+assert.equal(hidden(), 0);
+
 // Reordering keeps the current song current
 const order = () => page.state.queue.items.map((item) => inner(item).videoId).join(' ');
 assert.equal(page.api.move('q0:one', 2), true);
@@ -243,6 +255,25 @@ assert.deepEqual(page.take(), ['ytmusic-menu-navigation-item-renderer:Start mix'
 assert.ok(page.rows.every((row) => !row.removed), 'rows stay to hear the answer');
 page.wait(9000);
 assert.ok(page.rows.length === 4 && page.rows.every((row) => row.removed), 'and are removed afterwards');
+// Removing a song before the one that plays keeps the page on the one that plays
+{
+  const removal = makePage();
+  const items = removal.state.queue.items;
+  inner(items[0]).menu.menuRenderer.items.push({ menuServiceItemRenderer: { text: runs('Remove from queue'), icon: { iconType: 'REMOVE' } } });
+  const row = JSON.parse(removal.api.menu('q0:one')).find((item) => item.icon === 'REMOVE');
+  assert.equal(removal.api.runMenu('q0:one', row.id), true);
+  removal.wait(100);
+  removal.state.queue.items = items.slice(1);
+  removal.wait(100);
+  assert.equal(removal.snapshot().currentKey, 'q0:two');
+  // A removal the page doesn't do changes nothing
+  const refused = makePage();
+  inner(refused.state.queue.items[0]).menu.menuRenderer.items.push({ menuServiceItemRenderer: { text: runs('Remove'), icon: { iconType: 'REMOVE' } } });
+  refused.api.runMenu('q0:one', JSON.parse(refused.api.menu('q0:one')).find((item) => item.icon === 'REMOVE').id);
+  refused.wait(10000);
+  assert.equal(refused.snapshot().currentKey, 'q1:two');
+  assert.ok(!refused.pressed.some((entry) => entry.startsWith('SET_INDEX')));
+}
 assert.equal(page.api.runMenu('q2:one', '1:ALBUM'), false, 'a row that has changed is not run');
 
 // Lyrics and comments
@@ -264,6 +295,28 @@ page.answers.next = {
 const comments = JSON.parse(await page.api.comments());
 assert.deepEqual([comments.count, comments.comments.map((comment) => comment.id)], [8155, ['id-k2', 'id-k1']], "count, and the page's order");
 assert.deepEqual(comments.comments[0], { id: 'id-k2', author: '@someone', avatar: 'face', text: 'text k2', time: '1 day ago', likes: '80' });
+// Just after a song change the tabs are still the last song's: wait for them, and give up in the end
+{
+  const late = makePage();
+  const next = late.state.playerPage.playerPageTabs[2].tabRenderer.content.sectionListRenderer.continuations[0].reloadContinuationData;
+  const tokenOf = (id) => encodeURIComponent(btoa(`\x12\x0b${id}\x18`));
+  next.continuation = tokenOf('one');
+  late.answers.next = page.answers.next;
+  const flush = async () => { for (let i = 0; i < 20; i++) { await null; } };
+  const waiting = late.api.comments();
+  late.wait(600);
+  await flush();
+  assert.equal(late.requests.length, 0, 'nothing is asked with the last song\'s token');
+  next.continuation = tokenOf('two');
+  late.wait(200);
+  assert.equal(JSON.parse(await waiting).videoId, 'two');
+  assert.equal(late.requests.length, 1);
+  next.continuation = tokenOf('three');
+  const never = late.api.lyrics();
+  late.wait(6000);
+  assert.equal(await never, '');
+}
+
 page.state.playerPage.playerPageTabs[1].tabRenderer.unselectable = true;
 assert.equal(page.snapshot().hasLyrics, false, 'a disabled lyrics tab');
 assert.equal(await page.api.lyrics(), '');
