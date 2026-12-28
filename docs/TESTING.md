@@ -146,7 +146,9 @@ Record pass/fail and the diagnostics snapshot (`Copy diagnostics`) for any failu
 - **iPhone SE size:** the cover shrinks and everything fits; Next and Shuffle in a playlist.
 - **Found and fixed here:** closing the page's player too early cancelled the song; removing an earlier song
   made the player disappear; lyrics and comments could be the last song's just after a change.
-- **Not tested:** anything on the iPhone or signed in; AirPlay; VoiceOver; large text.
+- **iPhone 14 Pro, signed in, 2026-12-27:** the user reports all good: locking while playing and the lock-screen
+  buttons, Like, Save, the menu, AirPlay, and the drags.
+- **Not tested:** VoiceOver; large text. Which signed-in menu rows appear wasn't noted.
 
 ---
 
