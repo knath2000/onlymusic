@@ -152,6 +152,22 @@ Record pass/fail and the diagnostics snapshot (`Copy diagnostics`) for any failu
 
 ---
 
+### 2026-12-28 — page following under native sound (build 9, a throwaway test copy)
+
+Build 9 isn't in the repo. After about 40 s of each song, native kept playing while the muted page went to its
+next song and paused it; then native switched. The user reports everything looks good. The log doesn't show
+the same for the sound:
+
+| Check | Result |
+| --- | --- |
+| The page follows (simulator, signed out) | Pass: 4 of 4, 3 of them in the background; no gap |
+| The page reaches the next song (iPhone, app open) | Pass: 3 of 3, in 2.4–2.9 s |
+| Native's sound carries on meanwhile (iPhone, app open) | **Fail: 3 of 3 interrupted.** iOS reported an interruption lasting about 1.1 s that ended with `resume=0`; native stayed paused and the next song was loaded but not playing. Twice the log then shows Play being pressed |
+| The same while locked (iPhone) | Not reached: native was already paused when the app was left. The 7-song run never finished |
+| Followed songs in Recently played | Not confirmed one by one |
+
+---
+
 ## 1. Install, page load, sign-in (Phase 1 — installed and in use; record rows)
 
 | # | Step | Expected |

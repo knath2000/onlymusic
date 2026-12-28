@@ -293,6 +293,13 @@ Tried in a throwaway copy, simulator, signed out, 2026-12-27, with a test tone a
 - **The page reports a followed song as played** (`/api/stats/playback`), but with only the fraction of
   a second it ran (`watchtime`). Whether that is enough for Recently played, and whether recommendations
   take it for a skip, needs a signed-in check before native becomes the default.
+- **On the iPhone, following interrupts native (2026-12-28, build 9).** With the app open, all 3 song changes
+  paused native for good: the interruption began while the page was changing song, and ended without asking
+  native to resume. The simulator didn't show this. The page was muted, so muting isn't enough there. The
+  likely cause is the page starting its own playback; that isn't proven.
+- **Before native becomes the default:** find a way to follow that doesn't interrupt native (or let native play
+  from its own copy of the queue and have the page catch up later), then test it locked on the iPhone, and
+  confirm Recently played.
 
 ## 6. Risks and non-goals
 
