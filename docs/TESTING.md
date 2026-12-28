@@ -137,7 +137,7 @@ Record pass/fail and the diagnostics snapshot (`Copy diagnostics`) for any failu
 
 ---
 
-### 2026-12-27 — player screens over web sound (no build number yet)
+### 2026-12-27 — player screens over web sound (build 8)
 
 - Scripts and Swift checks pass; device build compiles.
 - **Simulator, signed out, real page (iPhone 18 Pro):** a song opened in the page, and a second one while it
