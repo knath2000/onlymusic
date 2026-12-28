@@ -15,6 +15,8 @@ enum BridgeMessage: Equatable {
     case pagePlaying(videoId: String, untouched: Bool)
     /// A media button, or the page's player bar (`fromBar`), was used while native had the sound.
     case nativeCommand(action: String, time: Double, fromBar: Bool)
+    /// What the native player shows; `nil` if the page couldn't be read.
+    case playerSnapshot(PlayerSnapshot?)
     case unknown(type: String)
 
     init?(body: Any) {
@@ -53,6 +55,8 @@ enum BridgeMessage: Equatable {
                 videoId: dictionary["videoId"] as? String ?? "",
                 untouched: (dictionary["untouched"] as? NSNumber)?.boolValue ?? false
             )
+        case "playerSnapshot":
+            self = .playerSnapshot(PlayerSnapshot(json: dictionary["snapshot"] as? String ?? ""))
         default:
             self = .unknown(type: type)
         }

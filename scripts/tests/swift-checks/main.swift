@@ -68,5 +68,6 @@ checkPageCalls()
 checkNavigation()
 checkTrackGuard()
 checkPlayIntent()
+checkPlayerSnapshot()
 
 print("swift-checks: all checks passed")

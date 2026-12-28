@@ -19,6 +19,8 @@ struct ScriptLoader {
         // YouTube Music specific hooks: "Are you there?" auto-continue, `_lact` heartbeat,
         // playerApi transport for lock-screen next/previous. Top frame only.
         Module(name: "music", injectionTime: .atDocumentStart, forMainFrameOnly: true),
+        // The queue, menus and settings for the native player. Top frame only.
+        Module(name: "player", injectionTime: .atDocumentStart, forMainFrameOnly: true),
         // DOM/CSS cleanup (promo banners, "Open in app" links). Runs after the page is parsed.
         Module(name: "ui-cleanup", injectionTime: .atDocumentEnd, forMainFrameOnly: false),
     ]

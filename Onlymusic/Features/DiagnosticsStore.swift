@@ -91,6 +91,11 @@ final class DiagnosticsStore: ObservableObject {
         case .nativeCommand:
             break
 
+        case let .playerSnapshot(snapshot):
+            Log.log(script: "player", level: .debug, message: snapshot.map {
+                "snapshot items=\($0.items.count) upcoming=\($0.upcoming.count) open=\($0.playerOpen ? 1 : 0)"
+            } ?? "snapshot: the page couldn't be read")
+
         case .pagePlaying:
             Log.log(script: "music", level: .debug, message: "page played during native playback")
 

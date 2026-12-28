@@ -28,6 +28,13 @@ final class PagePlayer {
         try? await webView.evaluateJavaScript(call.source) as? String
     }
 
+    /// For calls that answer with JSON text later (a promise).
+    func load<Answer: Decodable>(_ type: Answer.Type, from call: PageCall) async -> Answer? {
+        let answer = try? await webView.callAsyncJavaScript("return await \(call.source)", contentWorld: .page)
+        guard let text = answer as? String else { return nil }
+        return try? JSONDecoder().decode(type, from: Data(text.utf8))
+    }
+
     /// For calls that answer with JSON text.
     func decode<Answer: Decodable>(_ type: Answer.Type, from call: PageCall) async -> Answer? {
         guard let text = await text(call) else { return nil }

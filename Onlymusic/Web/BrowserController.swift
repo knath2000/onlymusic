@@ -38,6 +38,7 @@ final class BrowserController: NSObject {
     private let diagnostics: DiagnosticsStore
     private let backgroundKeeper: BackgroundPlaybackKeeper
     private let native: NativePlayback
+    let player: PlayerModel
 
     private let recovery: PageRecovery
     private let offlineView = OfflineView()
@@ -58,6 +59,7 @@ final class BrowserController: NSObject {
         self.webView = webView
         self.page = page
         self.native = native
+        player = PlayerModel(page: page, native: native)
         backgroundKeeper = keeper
         recovery = PageRecovery(webView: webView, page: page, diagnostics: diagnostics) { [weak keeper] in
             keeper?.pageDidRestore()
@@ -111,6 +113,7 @@ final class BrowserController: NSObject {
 
     func reload() {
         _ = native.pageLost()
+        player.pageLost()
         if !offlineView.isHidden {
             retryFailedLoad()
         } else if webView.url == nil {
@@ -250,6 +253,7 @@ extension BrowserController: WKNavigationDelegate {
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         diagnostics.log("web content process terminated; reloading", script: "web", level: .warn)
         if let event = native.pageLost() { recovery.note(event) }
+        player.pageLost()
         recovery.recover(fallback: Self.startURL)
     }
 
@@ -312,6 +316,9 @@ extension BrowserController: WKScriptMessageHandler {
         }
         if case let .nativeCommand(action, time, fromBar) = bridgeMessage, message.frameInfo.isMainFrame {
             native.pageCommand(action, time: time, fromBar: fromBar)
+        }
+        if case let .playerSnapshot(snapshot) = bridgeMessage, message.frameInfo.isMainFrame {
+            player.receive(snapshot)
         }
         diagnostics.record(bridgeMessage)
     }

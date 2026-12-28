@@ -288,7 +288,46 @@ Sweeps are debounced (250 ms) with at least 800 ms between runs; triggered by `D
 
 ---
 
-## 5. Bridge summary
+## 5. `player.js` v0.1.0
+
+- **Injection:** document start, top frame only. Only acts on `music.youtube.com`.
+- **Global:** `window.__onlymusicPlayer`. Swift side: `Onlymusic/Player/PlayerModel.swift`.
+- **Purpose:** gives the native player the page's queue, settings, menus, lyrics and comments, and
+  presses the page's controls for it. It reads YouTube Music's internals, so every part may be missing:
+  without a readable queue the snapshot is `{ ready: false }` and the web player stays.
+
+### 5.1 Snapshot
+
+`snapshot()` is JSON for `PlayerSnapshot`, read from `ytmusic-app.getState()`. It is posted as
+`playerSnapshot` 120 ms after the page's store changes, and only if it differs from the last one.
+
+- A song's `key` is its section, place and video ID (`q0:…` queue, `a0:…` songs autoplay adds). It still
+  finds the song after the queue has moved.
+- `playerOpen` comes from the `player-page-open` attribute. `playerPageUiState` stays
+  `FULL_PLAYER_VIEW` when the player is minimised, so it can't be used.
+- `bar` is the mini player bar under `ytmusic-app-layout`; the full player holds a second, hidden one.
+- Endpoints and tokens never leave the page.
+
+### 5.2 Actions
+
+All answer whether they could be done: `play(key)`, `move(key, to)`, `selectChip(index)`, `saveQueue()`,
+`toggleShuffle()`, `cycleRepeat()` (none → all → one), `toggleAutoplay()`, `like()`, `dislike()`,
+`closePlayer()`, `menu(key)` (JSON rows) and `runMenu(key, id)`.
+
+- **Menu rows:** running a row's endpoint isn't enough (Play next does nothing that way), so
+  `runMenu` makes the page's own row off screen and presses it. The row stays 8 s to hear the answer.
+- Left out of `menu`: Download, and "Remove from playlist" for YouTube's own mixes.
+- **Reordering:** the page's drop handler doesn't update its current place in the queue, so `move` does.
+- With repeat-all and one song in the queue, the page's Next does nothing. That is YouTube Music's rule.
+
+### 5.3 Lyrics and comments
+
+`lyrics()` and `comments()` answer a promise of JSON, or `''`. One request per song each; a failure isn't
+kept. The comments answer has the count. No source for a song's like count was found.
+
+---
+
+## 6. Bridge summary
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) §5 for the full table. New modules must:
 

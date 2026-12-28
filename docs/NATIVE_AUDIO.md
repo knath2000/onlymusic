@@ -279,6 +279,21 @@ the audio category never changed. Not yet tested on the iPhone (TESTING §5.2, N
 Not covered: gapless, preloading, history and Premium quality. The audio segments carry no visible
 trimming information, so N2 must measure whether gaps are inaudible.
 
+### 5.3 Native player for every song (in progress)
+
+Planned: a native player screen, and native sound that carries on through the queue. Built so far: the
+page's data (`player.js`, `PlayerModel`), without a screen.
+
+Tried in a throwaway copy, simulator, signed out, 2026-12-27, with a test tone as native's sound:
+
+- **The page can follow silently.** While native played, the page went to its next song muted and was
+  paused again. It loaded in 0.6–2.3 s, three out of three, two of them in the background. Native's
+  position never stopped and the audio category never changed. The iPhone still has to confirm this, and
+  that the lock screen stays native's.
+- **The page reports a followed song as played** (`/api/stats/playback`), but with only the fraction of
+  a second it ran (`watchtime`). Whether that is enough for Recently played, and whether recommendations
+  take it for a skip, needs a signed-in check before native becomes the default.
+
 ## 6. Risks and non-goals
 
 - **Signature / PoToken / SABR drift**: YouTube changes player scripts and stream availability;

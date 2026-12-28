@@ -41,4 +41,19 @@ func checkPageCalls() {
     expect(run(.shouldBePlaying).isNull, "a missing function")
     context.evaluateScript("delete window.__onlymusic")
     expect(run(.next).isNull, "a missing script")
+
+    context.evaluateScript("""
+    ['move', 'runMenu', 'selectChip', 'cycleRepeat'].forEach(function (name) {
+      window.__onlymusicPlayer = window.__onlymusicPlayer || {};
+      window.__onlymusicPlayer[name] = function () { got = [name].concat(Array.prototype.slice.call(arguments)); return true; };
+    });
+    """)
+    func player(_ call: PageCall) -> String {
+        _ = run(call)
+        return context.evaluateScript("JSON.stringify(got)").toString()
+    }
+    expect(player(.moveSong(key: "q0:a'b\"c", to: 2)) == #"["move","q0:a'b\"c",2]"#, "a song's key and place")
+    expect(player(.runMenu(key: "q0:a", item: "1:MIX")) == #"["runMenu","q0:a","1:MIX"]"#, "a menu row")
+    expect(player(.selectChip(3)) == #"["selectChip",3]"#, "a whole number")
+    expect(player(.cycleRepeat) == #"["cycleRepeat"]"#, "no arguments")
 }

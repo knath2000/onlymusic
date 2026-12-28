@@ -1,0 +1,502 @@
+// Onlymusic — player.js
+// Injection: document start, top frame, page world.
+// Spec: docs/USERSCRIPTS.md §5.
+//
+// What the native player screen needs from YouTube Music's page:
+//   1. snapshot(): the queue, the current song and the player's settings, posted when they change.
+//   2. Actions, asked for by name: the page's own data for them (endpoints, tokens) stays here.
+//   3. lyrics() and comments(), loaded when asked for.
+//
+// It reads YouTube Music's internal store and presses the page's own controls. If any of that is
+// missing the snapshot says `ready: false` and the app shows the web player instead.
+(function () {
+  'use strict';
+
+  var VERSION = '0.1.0';
+  var SCRIPT = 'player';
+
+  function post(payload) {
+    try {
+      var handlers = window.webkit && window.webkit.messageHandlers;
+      if (handlers && handlers.onlymusic) { handlers.onlymusic.postMessage(payload); }
+    } catch (e) { /* bridge unavailable: never break the page */ }
+  }
+
+  function log(level, message) {
+    post({ type: 'log', script: SCRIPT, level: level, message: String(message).slice(0, 500) });
+  }
+
+  if (window.__onlymusicPlayer) { return; }
+  var api = window.__onlymusicPlayer = { version: VERSION };
+
+  var active = false;
+  try { active = window.top === window && location.hostname === 'music.youtube.com'; } catch (e) { active = false; }
+  if (!active) {
+    post({ type: 'scriptInstalled', script: SCRIPT, version: VERSION });
+    return;
+  }
+
+  // ===========================================================================
+  // Reading the page
+  // ===========================================================================
+
+  function find(selector) { return document.querySelector(selector); }
+  function all(root, selector) { return Array.prototype.slice.call(root ? root.querySelectorAll(selector) : []); }
+  /** Where a Polymer element keeps its methods and data. */
+  function control(element) { return element && (element.polymerController || element); }
+  function dataOf(element) { return (control(element) || {}).data || element.data; }
+
+  function pageState() {
+    var app = find('ytmusic-app');
+    return app && typeof app.getState === 'function' ? app.getState() : null;
+  }
+
+  function store() {
+    var app = find('ytmusic-app');
+    var found = app && (control(app).store || app.store);
+    found = found && found.store ? found.store : found;
+    return found && typeof found.subscribe === 'function' ? found : null;
+  }
+
+  function text(value) {
+    if (!value) { return ''; }
+    if (value.simpleText) { return String(value.simpleText); }
+    return (value.runs || []).map(function (run) { return run.text; }).join('');
+  }
+
+  /** A queue entry's song. A song that also has a video is wrapped together with it. */
+  function songOf(entry) {
+    var wrapper = entry && entry.playlistPanelVideoWrapperRenderer;
+    var inner = wrapper ? wrapper.primaryRenderer : entry;
+    return (inner && inner.playlistPanelVideoRenderer) || null;
+  }
+
+  function largest(thumbnails) {
+    var list = (thumbnails && thumbnails.thumbnails) || [];
+    return list.length ? String(list[list.length - 1].url || '') : '';
+  }
+
+  function musicType(song) {
+    try {
+      return String(song.navigationEndpoint.watchEndpoint.watchEndpointMusicSupportedConfigs
+        .watchEndpointMusicConfig.musicVideoType || '');
+    } catch (e) { return ''; }
+  }
+
+  /** `q` is the queue, `a` the songs autoplay adds after it. */
+  function describe(section) {
+    return function (entry, index) {
+      var song = songOf(entry);
+      if (!song || !song.videoId) { return null; }
+      return {
+        key: section + index + ':' + song.videoId,
+        videoId: String(song.videoId),
+        title: text(song.title),
+        artist: text(song.shortBylineText),
+        subtitle: text(song.longBylineText),
+        length: text(song.lengthText),
+        artwork: largest(song.thumbnail),
+        hasVideo: !!entry.playlistPanelVideoWrapperRenderer || /_(OMV|UGC)$/.test(musicType(song))
+      };
+    };
+  }
+
+  function present(value) { return !!value; }
+
+  /** The song a key names, also after the queue has moved it. */
+  function lookUp(key) {
+    var match = /^([qa])(\d+):(.+)$/.exec(String(key));
+    var state = pageState();
+    if (!match || !state) { return null; }
+    var own = match[1] === 'q' ? state.queue.items : state.queue.automixItems;
+    var there = songOf((own || [])[Number(match[2])]);
+    if (there && there.videoId === match[3]) { return there; }
+    return (own || []).map(songOf).filter(function (song) { return song && song.videoId === match[3]; })[0] || null;
+  }
+
+  function likeStatus(state, videoId) {
+    var known = ((state.likeStatus || {}).videos || {})[videoId];
+    if (known) { return String(known); }
+    try {
+      var actions = state.playerPage.playerOverlay.playerOverlayRenderer.actions;
+      for (var i = 0; i < actions.length; i++) {
+        var like = actions[i].likeButtonRenderer;
+        if (like && like.target.videoId === videoId) { return String(like.likeStatus); }
+      }
+    } catch (e) { /* no like button */ }
+    return 'INDIFFERENT';
+  }
+
+  function tabs(state) {
+    return ((state.playerPage || {}).playerPageTabs || []).map(function (tab) { return tab.tabRenderer || {}; });
+  }
+
+  function lyricsId(state) {
+    var found = '';
+    tabs(state).forEach(function (tab) {
+      try {
+        var browse = tab.endpoint.browseEndpoint;
+        var type = browse.browseEndpointContextSupportedConfigs.browseEndpointContextMusicConfig.pageType;
+        if (type === 'MUSIC_PAGE_TYPE_TRACK_LYRICS' && !tab.unselectable) { found = String(browse.browseId || ''); }
+      } catch (e) { /* another tab */ }
+    });
+    return found;
+  }
+
+  function commentsToken(state) {
+    var found = '';
+    tabs(state).forEach(function (tab) {
+      try {
+        // Only the comments tab starts with a section list that is still to be loaded.
+        var next = tab.content.sectionListRenderer.continuations[0];
+        found = String((next.reloadContinuationData || next.nextContinuationData).continuation || '');
+      } catch (e) { /* another tab */ }
+    });
+    return found;
+  }
+
+  function chipsOf(state) {
+    return ((state.queue.steeringChips || {}).chips || []).map(function (chip) { return chip.chipCloudChipRenderer; })
+      .filter(present);
+  }
+
+  /** The mini player bar. The full player holds a hidden one of its own. */
+  function barFrame() {
+    var bar = find('ytmusic-app-layout > ytmusic-player-bar');
+    if (!bar) { return null; }
+    var rect = bar.getBoundingClientRect();
+    return { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
+  }
+
+  function read() {
+    var state = pageState();
+    var queue = state && state.queue;
+    if (!queue || !Array.isArray(queue.items)) { return { ready: false }; }
+    var items = queue.items.map(describe('q'));
+    var current = items[queue.selectedItemIndex] || null;
+    var layout = find('ytmusic-app-layout');
+    var page = find('ytmusic-player-page');
+    return {
+      ready: true,
+      signedIn: !!(window.ytcfg && window.ytcfg.get && window.ytcfg.get('LOGGED_IN')),
+      currentKey: current ? current.key : '',
+      items: items.filter(present),
+      upcoming: (queue.automixItems || []).map(describe('a')).filter(present),
+      context: text((queue.header || {}).subtitle),
+      autoplay: !!queue.autoplay,
+      shuffle: !!queue.shuffleEnabled,
+      repeat: String(queue.repeatMode || 'NONE'),
+      chips: chipsOf(state).map(function (chip) { return { title: text(chip.text), selected: !!chip.isSelected }; }),
+      like: current ? likeStatus(state, current.videoId) : 'INDIFFERENT',
+      hasLyrics: !!lyricsId(state),
+      hasComments: !!commentsToken(state),
+      playerOpen: !!(page && page.hasAttribute('player-page-open')),
+      playerVisible: !!(layout && layout.hasAttribute('player-visible')),
+      bar: barFrame()
+    };
+  }
+
+  var failed = '';
+  /** JSON for `PlayerSnapshot`. */
+  api.snapshot = function () {
+    try {
+      return JSON.stringify(read());
+    } catch (e) {
+      var reason = (e && e.name) || 'error';
+      if (reason !== failed) { failed = reason; log('warn', 'the page could not be read: ' + reason); }
+      return '{"ready":false}';
+    }
+  };
+
+  // ===========================================================================
+  // Actions
+  // ===========================================================================
+
+  /** Every action answers whether it could be done; a missing part of the page answers false. */
+  function action(name, run) {
+    api[name] = function () {
+      try {
+        if (run.apply(null, arguments)) { return true; }
+        log('warn', name + ': not possible in this page');
+      } catch (e) {
+        log('warn', name + ' failed: ' + ((e && e.name) || 'error'));
+      }
+      return false;
+    };
+  }
+
+  function press(element) {
+    if (!element) { return false; }
+    element.click();
+    return true;
+  }
+
+  function call(element, method) {
+    var target = control(element);
+    if (!target || typeof target[method] !== 'function') { return false; }
+    target[method]();
+    return true;
+  }
+
+  action('toggleShuffle', function () { return call(find('ytmusic-player-controls'), 'onShuffleButtonClick'); });
+  action('cycleRepeat', function () { return call(find('ytmusic-player-controls'), 'onRepeatButtonClick'); });
+  action('closePlayer', function () { return call(find('ytmusic-player-page'), 'onCollapseButtonClick'); });
+  action('toggleAutoplay', function () { return press(find('ytmusic-player-page #automix')); });
+
+  function pressLike(method) {
+    var state = pageState();
+    var current = songOf(state.queue.items[state.queue.selectedItemIndex]);
+    var button = all(document, 'ytmusic-like-button-renderer').filter(function (element) {
+      var data = dataOf(element);
+      return !!(current && data && data.target && data.target.videoId === current.videoId);
+    })[0];
+    return call(button, method);
+  }
+  // As in the page: pressing the one that is already on turns it off.
+  action('like', function () { return pressLike('onLikeTap'); });
+  action('dislike', function () { return pressLike('onDislikeTap'); });
+
+  function elementFor(selector, data) {
+    return all(document, selector).filter(function (element) { return dataOf(element) === data; })[0];
+  }
+
+  action('play', function (key) {
+    var song = lookUp(key);
+    var row = song && elementFor('ytmusic-player-queue-item', song);
+    return !!row && press(row.querySelector('ytmusic-play-button-renderer') || row);
+  });
+
+  action('selectChip', function (index) {
+    var chip = chipsOf(pageState())[index];
+    var element = chip && elementFor('ytmusic-chip-cloud-chip-renderer', chip);
+    return !!element && press(element.querySelector('a') || element);
+  });
+
+  action('saveQueue', function () {
+    var button = ((pageState().queue.header || {}).buttons || [])[0];
+    var element = button && elementFor('ytmusic-chip-cloud-chip-renderer', button.chipCloudChipRenderer);
+    return !!element && press(element.querySelector('a') || element);
+  });
+
+  /**
+   * `to` is the song's place in the queue afterwards. The page works out the move from a drop, but
+   * keeps its current place in the queue, which then holds another song: that is put right here.
+   */
+  action('move', function (key, to) {
+    var song = lookUp(key);
+    var items = pageState().queue.items;
+    var queue = control(find('ytmusic-player-queue'));
+    var from = items.map(songOf).indexOf(song);
+    if (from < 0 || !(to >= 0 && to < items.length) || !queue || typeof queue.onDrop !== 'function') { return false; }
+    if (from === to) { return true; }
+    var playing = items[pageState().queue.selectedItemIndex];
+    var wrapper = items[from].playlistPanelVideoWrapperRenderer;
+    var children = items.map(function () { return null; });
+    var dropped = { data: wrapper || song, parentElement: { children: children } };
+    children[to] = dropped;
+    queue.onDrop({ detail: { dragEl: dropped } });
+    var after = pageState().queue;
+    var place = after.items.indexOf(playing);
+    if (place >= 0 && place !== after.selectedItemIndex) { store().dispatch({ type: 'SET_INDEX', payload: place }); }
+    return true;
+  });
+
+  // The page's own menu rows do more than run an endpoint (they fill the queue, open dialogs, ask
+  // for a sign-in), so a row is made off screen and pressed.
+  var ROWS = {
+    menuServiceItemRenderer: 'ytmusic-menu-service-item-renderer',
+    menuNavigationItemRenderer: 'ytmusic-menu-navigation-item-renderer',
+    toggleMenuServiceItemRenderer: 'ytmusic-toggle-menu-service-item-renderer'
+  };
+  var ROW_READY_MS = 60;
+  var ROW_LIFE_MS = 8000;
+
+  /** YouTube offers to edit its own mixes too, which nobody can. */
+  function editsMix(data) {
+    try { return /^RD/.test(data.serviceEndpoint.playlistEditEndpoint.playlistId); } catch (e) { return false; }
+  }
+
+  /** The rows this app can run. Download is another kind of row and is left out. */
+  function menuRows(song) {
+    var items = [];
+    try { items = song.menu.menuRenderer.items || []; } catch (e) { return []; }
+    var rows = [];
+    items.forEach(function (item) {
+      var kind = Object.keys(item)[0];
+      if (!ROWS[kind]) { return; }
+      var data = item[kind];
+      if (editsMix(data)) { return; }
+      var on = kind === 'toggleMenuServiceItemRenderer' && isOn(data, song);
+      rows.push({
+        kind: kind,
+        data: data,
+        icon: String(((data.icon || data.defaultIcon || {}).iconType) || ''),
+        title: on ? text(data.toggledText) || text(data.defaultText) : text(data.text) || text(data.defaultText),
+        on: on
+      });
+    });
+    return rows;
+  }
+
+  function isOn(data, song) {
+    var endpoint = data.defaultServiceEndpoint || {};
+    var state = pageState();
+    if (endpoint.likeEndpoint) { return likeStatus(state, song.videoId) === 'LIKE'; }
+    var token = (endpoint.feedbackEndpoint || {}).feedbackToken;
+    var known = token && ((state.toggleStates || {}).feedbackToggleStates || {})[token];
+    return typeof known === 'boolean' ? known : !!data.isToggled;
+  }
+
+  /** JSON list of `{ id, title, icon, on }`; `id` is for runMenu. */
+  api.menu = function (key) {
+    try {
+      var song = lookUp(key);
+      return JSON.stringify(song ? menuRows(song).map(function (row, index) {
+        return { id: index + ':' + row.icon, title: row.title, icon: row.icon, on: row.on };
+      }) : []);
+    } catch (e) { return '[]'; }
+  };
+
+  action('runMenu', function (key, id) {
+    var song = lookUp(key);
+    var row = song && menuRows(song).filter(function (item, index) { return index + ':' + item.icon === id; })[0];
+    return !!row && pressRow(row);
+  });
+
+  function pressRow(row) {
+    var host = document.createElement('div');
+    host.style.cssText = 'position:fixed;left:-9999px;top:0;width:300px;height:60px;overflow:hidden';
+    host.setAttribute('aria-hidden', 'true');
+    var element = document.createElement(ROWS[row.kind]);
+    host.appendChild(element);
+    find('ytmusic-app').appendChild(host);
+    element.data = row.data;
+    setTimeout(function () { press(element.querySelector('a, tp-yt-paper-item') || element); }, ROW_READY_MS);
+    // It hears the answer to its own request, so it stays for a while.
+    setTimeout(function () { host.remove(); }, ROW_LIFE_MS);
+    return true;
+  }
+
+  // ===========================================================================
+  // Lyrics and comments
+  // ===========================================================================
+
+  var COMMENT_LIMIT = 40;
+
+  function request(endpoint, body) {
+    body.context = window.ytcfg.get('INNERTUBE_CONTEXT');
+    return fetch('/youtubei/v1/' + endpoint + '?prettyPrint=false', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+    }).then(function (response) {
+      if (!response.ok) { throw new Error('http ' + response.status); }
+      return response.json();
+    });
+  }
+
+  function currentVideoId() {
+    var state = pageState();
+    var song = state && songOf(state.queue.items[state.queue.selectedItemIndex]);
+    return song ? String(song.videoId) : '';
+  }
+
+  /** Remembers the last song's answer. A failure isn't kept, and answers ''. */
+  function loader(name, identify, load) {
+    var kept = null;
+    api[name] = function () {
+      var id;
+      try { id = identify(pageState()); } catch (e) { id = ''; }
+      if (!id) { return Promise.resolve(''); }
+      if (!kept || kept.id !== id) {
+        var entry = { id: id };
+        entry.answer = load(id, currentVideoId()).then(JSON.stringify).catch(function (e) {
+          if (kept === entry) { kept = null; }
+          log('warn', name + ' failed: ' + ((e && e.message) || 'error').slice(0, 60));
+          return '';
+        });
+        kept = entry;
+      }
+      return kept.answer;
+    };
+  }
+
+  // JSON `{ videoId, text, source }`.
+  loader('lyrics', lyricsId, function (id, videoId) {
+    return request('browse', { browseId: id }).then(function (answer) {
+      var shelves = ((answer.contents || {}).sectionListRenderer || {}).contents || [];
+      var shelf = shelves.map(function (item) { return item.musicDescriptionShelfRenderer; }).filter(present)[0] || {};
+      return { videoId: videoId, text: text(shelf.description), source: text(shelf.footer) };
+    });
+  });
+
+  // JSON `{ videoId, count, comments: [{ id, author, avatar, text, time, likes }] }`.
+  loader('comments', commentsToken, function (token, videoId) {
+    return request('next', { continuation: token }).then(function (answer) {
+      var byKey = {};
+      (((answer.frameworkUpdates || {}).entityBatchUpdate || {}).mutations || []).forEach(function (mutation) {
+        var comment = (mutation.payload || {}).commentEntityPayload;
+        if (comment) { byKey[comment.key] = comment; }
+      });
+      var count = '';
+      var keys = [];
+      (answer.onResponseReceivedEndpoints || []).forEach(function (received) {
+        var list = received.reloadContinuationItemsCommand || received.appendContinuationItemsAction || {};
+        (list.continuationItems || []).forEach(function (item) {
+          if (item.commentsHeaderRenderer) { count = text(item.commentsHeaderRenderer.countText); }
+          try { keys.push(item.commentThreadRenderer.commentViewModel.commentViewModel.commentKey); } catch (e) { /* not a comment */ }
+        });
+      });
+      return {
+        videoId: videoId,
+        count: Number(count.replace(/\D/g, '')) || 0,
+        comments: keys.map(function (key) { return byKey[key]; }).filter(present).slice(0, COMMENT_LIMIT).map(function (comment) {
+          var details = comment.properties || {};
+          var author = comment.author || {};
+          return {
+            id: String(details.commentId || comment.key),
+            author: String(author.displayName || ''),
+            avatar: String(author.avatarThumbnailUrl || ''),
+            text: String((details.content || {}).content || ''),
+            time: String(details.publishedTime || ''),
+            likes: String((comment.toolbar || {}).likeCountNotliked || '').trim()
+          };
+        })
+      };
+    });
+  });
+
+  // ===========================================================================
+  // Reporting changes
+  // ===========================================================================
+
+  var SETTLE_MS = 120;
+  var FIND_STORE_MS = 500;
+  var reported = '';
+  var reportTimer = null;
+
+  function report() {
+    reportTimer = null;
+    var snapshot = api.snapshot();
+    if (snapshot === reported) { return; }
+    reported = snapshot;
+    post({ type: 'playerSnapshot', snapshot: snapshot });
+  }
+
+  // The page changes its store many times in a row, and its elements just after that.
+  function scheduleReport() {
+    if (reportTimer === null) { reportTimer = setTimeout(report, SETTLE_MS); }
+  }
+
+  function connect() {
+    try {
+      if (!store() || !pageState()) { return false; }
+      store().subscribe(scheduleReport);
+      window.addEventListener('resize', scheduleReport);
+      scheduleReport();
+      return true;
+    } catch (e) { return false; }
+  }
+
+  var search = setInterval(function () { if (connect()) { clearInterval(search); } }, FIND_STORE_MS);
+
+  post({ type: 'scriptInstalled', script: SCRIPT, version: VERSION });
+})();

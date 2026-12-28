@@ -128,12 +128,21 @@ Record pass/fail and the diagnostics snapshot (`Copy diagnostics`) for any failu
 
 ---
 
+### 2026-12-27 — player data (no build number yet)
+
+- Scripts and Swift checks pass; device build compiles.
+- **Simulator, signed out, real page:** snapshot, menu, lyrics, comments, pause, play, seek, repeat, shuffle,
+  autoplay, chips, picking, reordering and closing the page's player all work.
+- **Not tested:** like, dislike, save and library rows while signed in; the iPhone.
+
+---
+
 ## 1. Install, page load, sign-in (Phase 1 — installed and in use; record rows)
 
 | # | Step | Expected |
 | --- | --- | --- |
 | 1.1 | Open Onlymusic from home screen | Loads `music.youtube.com` dark, header below the status bar, no white flash. |
-| 1.2 | Three-finger double tap | Diagnostics sheet opens. Scripts `adblock` v0.5.0, `background` v0.6.1, `music` v0.6.0, `ui-cleanup` v0.1.0 all green; content rules `active (8 rules)`. |
+| 1.2 | Three-finger double tap | Diagnostics sheet opens. Scripts `adblock` v0.5.0, `background` v0.6.1, `music` v0.6.0, `player` v0.1.0, `ui-cleanup` v0.1.0 all green; content rules `active (8 rules)`. |
 | 1.3 | Scroll home | No “Open in app” / “Get the app” banner; no YTM promo mealbar/background promo. Normal album/playlist cards remain. |
 | 1.4 | Tap Sign in, complete Google login | Google account sheet/flow completes inside the app; returns to YouTube Music signed in. |
 | 1.5 | Open Library / a playlist / search | Pages render and navigate inside the same web view; back gesture works. |
@@ -257,6 +266,7 @@ node scripts/tests/adblock.test.mjs Onlymusic/Scripts/adblock.js
 node scripts/tests/background.test.mjs Onlymusic/Scripts/background.js   # ~25 s
 node scripts/tests/background-races.test.mjs Onlymusic/Scripts/background.js  # fake clock
 node scripts/tests/music.test.mjs Onlymusic/Scripts/music.js               # ~3 s
+node scripts/tests/player.test.mjs Onlymusic/Scripts/player.js
 node scripts/tests/ui-cleanup.test.mjs Onlymusic/Scripts/ui-cleanup.js
 scripts/test-scripts.sh   # all of these, plus the Swift checks in scripts/tests/swift-checks
 ```
@@ -265,6 +275,8 @@ scripts/test-scripts.sh   # all of these, plus the Swift checks in scripts/tests
   updated to `onlymusic`.
 - `music.test.mjs` covers playerApi transport, remote next/previous, “Are you there?” click and
   state reporting; it uses fake timers via real short waits and exits explicitly.
+- `player.test.mjs` covers the snapshot, missing page parts, every action, menus, lyrics and comments, with a
+  fake clock and made-up songs in the page's real shapes.
 - `ui-cleanup.test.mjs` covers style injection, forced dark, label-based hiding and idempotence.
 
 Test harnesses run in Node with hand-written DOM stubs; they verify script logic, not WebKit

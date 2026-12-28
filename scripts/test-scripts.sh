@@ -12,7 +12,7 @@ if command -v node >/dev/null 2>&1; then
     node --check "$f"
     echo "syntax ok: $f"
   done
-  for suite in adblock:adblock background:background background-races:background music:music ui-cleanup:ui-cleanup; do
+  for suite in adblock:adblock background:background background-races:background music:music player:player ui-cleanup:ui-cleanup; do
     node "scripts/tests/${suite%%:*}.test.mjs" "Onlymusic/Scripts/${suite##*:}.js" &
     pids+=($!)
   done
@@ -24,7 +24,7 @@ if command -v swiftc >/dev/null 2>&1; then
   probe_dir="$(mktemp -d)"
   trap 'rm -rf "$probe_dir"' EXIT
   (swiftc Onlymusic/Playback/StreamProbe.swift Onlymusic/Playback/MusicStreamResolver.swift Onlymusic/Playback/PlayIntent.swift \
-    Onlymusic/Web/PageCall.swift Onlymusic/Web/NavigationPolicy.swift Onlymusic/App/TrackAdvanceGuard.swift \
+    Onlymusic/Web/PageCall.swift Onlymusic/Web/NavigationPolicy.swift Onlymusic/Player/PlayerSnapshot.swift Onlymusic/App/TrackAdvanceGuard.swift \
     scripts/tests/swift-checks/*.swift \
     -o "$probe_dir/swift-checks" && "$probe_dir/swift-checks") &
   pids+=($!)

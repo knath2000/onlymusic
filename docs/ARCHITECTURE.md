@@ -28,7 +28,7 @@ Onlymusic is a **web-native wrapper** for YouTube Music: `music.youtube.com`'s m
 │   configuration: websiteDataStore=.default(), allowsInlineMediaPlayback,       │
 │     mediaTypesRequiringUserActionForPlayback=[], PiP allowed, default UA       │
 │   injected in page world:                                                      │
-│     documentStart: adblock.js → background.js → music.js (top frame)           │
+│     documentStart: adblock.js → background.js → music.js, player.js (top frame)│
 │     documentEnd:   ui-cleanup.js                                               │
 └───────────────────────────────────────────────────────────────────────────────┘
 ```
@@ -75,7 +75,8 @@ Scripts are plain `.js` files in `Onlymusic/Scripts/`, copied into the bundle as
 | 1 | `adblock.js` v0.5.0 | document start | all | Hook `fetch`/XHR/`JSON.parse`/`ytInitialPlayerResponse`/`ytInitialData`; prune ad keys from player/feed/next responses; dismiss enforcement and still-watching prompts; report prune counters. Host-gated to `youtube.com` (includes `music.youtube.com`). |
 | 2 | `background.js` v0.6.1 | document start | all | Visibility spoof, swallowed lifecycle events, 3 s transition window, pause net, stall watchdog, audio-interruption gating; exposes `window.__onlymusicBg` (top YouTube frame only). Forked from Onlyu with namespace rename only. |
 | 3 | `music.js` v0.6.0 | document start | top frame only | YTM glue: player transport on `window.__onlymusic` (playerApi first, video/DOM fallback), `remoteNext`/`remotePrevious`, affirmative-click for “Are you there?”/still-listening prompts, `_lact` heartbeat every 60 s, throttled player state diagnostics. Only acts on `music.youtube.com`. |
-| 4 | `ui-cleanup.js` v0.1.0 | document end | all | CSS-hide YTM promo/upsell/install renderers and leftover ad containers; hide short CTA links/buttons by whole-label match (“Open in app”, “Get YouTube Music Premium”); force `<html dark>`. Only acts on `music.youtube.com`. |
+| 4 | `player.js` v0.1.0 | document start | top frame only | The page's queue, menus, lyrics and comments for the native player, and its controls by name (USERSCRIPTS §5). Not shown on screen yet. |
+| 5 | `ui-cleanup.js` v0.1.0 | document end | all | CSS-hide YTM promo/upsell/install renderers and leftover ad containers; hide short CTA links/buttons by whole-label match (“Open in app”, “Get YouTube Music Premium”); force `<html dark>`. Only acts on `music.youtube.com`. |
 
 Rules for every module:
 
@@ -102,6 +103,7 @@ Payloads are plain objects with a `type` string. Unknown types decode to `.unkno
 | `player` | `{ event: "playing" \| "paused" \| "videoChanged", videoId, title, artist, currentTime, duration, rate }` | `music.js` state reporter on change | Diagnostics (os_log debug) |
 | `pagePlaying` | `{ videoId, untouched }` | `music.js`, when the page starts playing during native playback | `untouched` (its play button): native plays or pauses. Otherwise the page gets the sound back |
 | `nativeCommand` | `{ action, time }` | `music.js`, when a media button reaches the page during native playback | `NativePlayback` performs it |
+| `playerSnapshot` | `{ snapshot }` (JSON) | `player.js`, when the queue or a setting changed | `PlayerModel` |
 | `stats` | `{ script, pruned, blocked, dismissed, ssai }` | `adblock.js` counters changed (throttled 1.2 s) | Diagnostics |
 
 ### Native → page
@@ -110,6 +112,7 @@ Native drives the page only through namespaced globals:
 
 - `window.__onlymusicBg.*` ([USERSCRIPTS.md](USERSCRIPTS.md) §2.2)
 - `window.__onlymusic.*` (USERSCRIPTS §3)
+- `window.__onlymusicPlayer.*` (USERSCRIPTS §5)
 
 Swift reaches them only through `PageCall` (which function, with encoded arguments) and `PagePlayer`
 (runs it and decodes the answer). A missing function or a script error answers `null`, which counts
@@ -232,6 +235,8 @@ Onlymusic/Playback/StreamProbe.swift        results of the native stream test (N
 Onlymusic/Playback/NativePlayback.swift     plays one track through AVPlayer on request (NATIVE_AUDIO §5.2)
 Onlymusic/Playback/NativeSession.swift      everything belonging to one native track
 Onlymusic/Playback/PlayIntent.swift         whether the user wants sound; real presses and stray ones
+Onlymusic/Player/PlayerModel.swift          the player as native screens see it, web or native sound
+Onlymusic/Player/PlayerSnapshot.swift       what player.js read from the page, and the clock
 Onlymusic/Bridge/BridgeMessage.swift        typed page→native payloads
 Onlymusic/Features/DiagnosticsStore.swift   ring buffer, script/stats state, snapshot
 Onlymusic/Features/DiagnosticsView.swift    hidden diagnostics sheet

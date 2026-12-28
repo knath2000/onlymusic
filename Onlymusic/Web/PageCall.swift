@@ -7,12 +7,14 @@ nonisolated struct PageCall: Equatable {
     enum Script: String {
         case background = "__onlymusicBg"
         case music = "__onlymusic"
+        case player = "__onlymusicPlayer"
     }
 
     enum Argument: Equatable {
         case text(String)
         /// Becomes `null` if it isn't finite.
         case number(Double)
+        case integer(Int)
         case flag(Bool)
         case null
 
@@ -22,6 +24,7 @@ nonisolated struct PageCall: Equatable {
                 guard let data = try? JSONEncoder().encode(text) else { return "null" }
                 return String(decoding: data, as: UTF8.self)
             case let .number(number): return number.isFinite ? String(number) : "null"
+            case let .integer(integer): return String(integer)
             case let .flag(flag): return flag ? "true" : "false"
             case .null: return "null"
             }
@@ -104,6 +107,36 @@ nonisolated extension PageCall {
 
     static func skipFromNative(forward: Bool) -> PageCall {
         PageCall(.music, "skipFromNative", .flag(forward))
+    }
+}
+
+// MARK: player.js
+
+nonisolated extension PageCall {
+    static let toggleShuffle = PageCall(.player, "toggleShuffle")
+    static let cycleRepeat = PageCall(.player, "cycleRepeat")
+    static let toggleAutoplay = PageCall(.player, "toggleAutoplay")
+    static let closePlayer = PageCall(.player, "closePlayer")
+    static let saveQueue = PageCall(.player, "saveQueue")
+    /// For the current song. Pressing the one that is on turns it off.
+    static let like = PageCall(.player, "like")
+    static let dislike = PageCall(.player, "dislike")
+    /// JSON for `Lyrics` and `Comments`, later: only for `PagePlayer.load`.
+    static let lyrics = PageCall(.player, "lyrics")
+    static let comments = PageCall(.player, "comments")
+
+    static func playSong(key: String) -> PageCall { PageCall(.player, "play", .text(key)) }
+    static func selectChip(_ index: Int) -> PageCall { PageCall(.player, "selectChip", .integer(index)) }
+
+    static func moveSong(key: String, to index: Int) -> PageCall {
+        PageCall(.player, "move", .text(key), .integer(index))
+    }
+
+    /// JSON for `[TrackMenuItem]`.
+    static func menu(key: String) -> PageCall { PageCall(.player, "menu", .text(key)) }
+
+    static func runMenu(key: String, item: String) -> PageCall {
+        PageCall(.player, "runMenu", .text(key), .text(item))
     }
 }
 

@@ -196,6 +196,19 @@ final class NativePlayback {
         }
     }
 
+    /// The native player's own buttons.
+    func control(_ button: PlayIntent.Button, time: Double = 0) {
+        press(button, time: time, from: .app)
+    }
+
+    /// `nil` while the web player has the sound.
+    var clock: PlayerClock? {
+        session.map {
+            PlayerClock(position: $0.position, duration: $0.duration, isPlaying: $0.isPlaying,
+                        isMoving: $0.player.timeControlStatus == .playing, at: Date())
+        }
+    }
+
     /// A media button that reached WebKit, or the page's player bar. `action` is the page's name for it.
     func pageCommand(_ action: String, time: Double, fromBar: Bool) {
         guard let button = PlayIntent.Button(rawValue: action) else { return }
