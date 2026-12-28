@@ -180,8 +180,8 @@ the same for the sound:
 - **Fixed, simulator, signed out:** the same picks, two picks within 0.3–0.9 s, pause and play; and with taps:
   minimise, pick another song from the list, minimise, pause in the mini bar.
 - Scripts and Swift checks pass; device build compiles.
-- **Open on the iPhone:** pick songs from a list while one plays; skip 10 songs; let 3 end; lock and unlock 5
-  times; next on the lock screen.
+- **iPhone 14 Pro, signed in, build 11, 2026-12-28:** the user reports everything looks great after being asked to
+  skip 10 songs, pick songs from a list, let 3 end, and lock and unlock 5 times. No log was captured.
 
 ---
 
@@ -191,7 +191,8 @@ the same for the sound:
 - **Reproduced:** the third step back from two pages after a pick opened the player, and so did every one after it.
 - **Fixed, simulator, signed out:** the same steps lead through the pages in order; with swipes: Explore, the
   song list, Home, with the mini bar staying. Picking a song after going back works.
-- Scripts and Swift checks pass. **Open on the iPhone:** the same swipes, and the build 10 checks above.
+- Scripts and Swift checks pass. **iPhone, 2026-12-28:** the user reports it works;
+  no log was captured.
 
 ---
 

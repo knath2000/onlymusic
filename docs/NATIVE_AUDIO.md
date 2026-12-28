@@ -297,6 +297,8 @@ Tried in a throwaway copy, simulator, signed out, 2026-12-27, with a test tone a
   paused native for good: the interruption began while the page was changing song, and ended without asking
   native to resume. The simulator didn't show this. The page was muted, so muting isn't enough there. The
   likely cause is the page starting its own playback; that isn't proven.
+- **Next to try:** native plays from its own copy of the queue and the page only moves its queue marker
+  (`SET_INDEX`), without loading the song. Whether that starts no media is untested.
 - **Before native becomes the default:** find a way to follow that doesn't interrupt native (or let native play
   from its own copy of the queue and have the page catch up later), then test it locked on the iPhone, and
   confirm Recently played.
