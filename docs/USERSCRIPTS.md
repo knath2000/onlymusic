@@ -288,7 +288,7 @@ Sweeps are debounced (250 ms) with at least 800 ms between runs; triggered by `D
 
 ---
 
-## 5. `player.js` v0.3.0
+## 5. `player.js` v0.4.0
 
 - **Injection:** document start, top frame only. Only acts on `music.youtube.com`.
 - **Global:** `window.__onlymusicPlayer`. Swift side: `Onlymusic/Player/PlayerModel.swift`.
@@ -331,7 +331,15 @@ All answer whether they could be done: `play(key)`, `move(key, to)`, `selectChip
 - **`showNative(on)`** hides the page's player and mini bar with CSS. They keep their place.
 - With repeat-all and one song in the queue, the page's Next does nothing. That is YouTube Music's rule.
 
-### 5.3 Lyrics and comments
+### 5.3 Going back
+
+The page adds `/watch` to the history when its player opens, and the page under it again when it closes.
+Going back then opened the player, and closing it added the page once more, so there was no way past it.
+`player.js` wraps `history.pushState`: while the page's player is open it takes the place of the page under
+it, which gets its address and state back when the player closes. Only while the page can be read; with the
+web player the history stays the page's own.
+
+### 5.4 Lyrics and comments
 
 `lyrics()` and `comments()` answer a promise of JSON, or `''`. One request per song each; a failure isn't
 kept. The comments answer has the count.

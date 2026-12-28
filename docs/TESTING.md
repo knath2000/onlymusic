@@ -185,6 +185,16 @@ the same for the sound:
 
 ---
 
+### 2026-12-28 — swiping back opened the player (build 11)
+
+- **Reported on build 10:** minimise the player, open another page, swipe back: the full player opened.
+- **Reproduced:** the third step back from two pages after a pick opened the player, and so did every one after it.
+- **Fixed, simulator, signed out:** the same steps lead through the pages in order; with swipes: Explore, the
+  song list, Home, with the mini bar staying. Picking a song after going back works.
+- Scripts and Swift checks pass. **Open on the iPhone:** the same swipes, and the build 10 checks above.
+
+---
+
 ## 1. Install, page load, sign-in (Phase 1 — installed and in use; record rows)
 
 | # | Step | Expected |

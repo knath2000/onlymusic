@@ -12,7 +12,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.3.0';
+  var VERSION = '0.4.0';
   var SCRIPT = 'player';
 
   function post(payload) {
@@ -258,6 +258,46 @@
       return '{"ready":false}';
     }
   };
+
+  // ===========================================================================
+  // Going back
+  // ===========================================================================
+
+  // The page adds its player to the history when it opens, and the page under it once more when it
+  // closes. The native player closes it unseen, so going back would open it again, every time. While
+  // the page's player is open it takes the place of the page under it instead, and gives it back.
+  function keepPlayerOutOfHistory() {
+    var history = window.history;
+    var push = history.pushState.bind(history);
+    var replace = history.replaceState.bind(history);
+    var under = null;
+
+    function isReadable() {
+      try { return read().ready; } catch (e) { return false; }
+    }
+    function addressOf(url) { return new URL(String(url), location.href); }
+
+    history.pushState = function (state, title, url) {
+      var next = null;
+      try { next = url === undefined || url === null ? null : addressOf(url); } catch (e) { /* the page's own error */ }
+      var isOpen = location.pathname === '/watch';
+      var opens = !!next && next.pathname === '/watch';
+      if (!next || (!isOpen && !(opens && isReadable()))) { return push(state, title, url); }
+      if (opens) {
+        if (!isOpen) { under = { state: history.state, url: location.href }; }
+        return replace(state, title, url);
+      }
+      var page = under;
+      under = null;
+      // The app was started with a song: there is no page to go back to.
+      if (!page) { return replace(state, title, url); }
+      replace(page.state, title, page.url);
+      return next.href === page.url ? undefined : push(state, title, url);
+    };
+    window.addEventListener('popstate', function () { under = null; });
+  }
+
+  try { keepPlayerOutOfHistory(); } catch (e) { log('warn', 'history: ' + ((e && e.name) || 'error')); }
 
   // ===========================================================================
   // Actions

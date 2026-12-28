@@ -115,6 +115,20 @@ function makePage({ host = 'music.youtube.com', top = true } = {}) {
     addEventListener() {},
   };
   window.top = top ? window : {};
+  // As in a browser: an address, a state, and going back.
+  const start = `https://${host}/`;
+  page.entries = [{ url: start, state: null }];
+  page.place = 0;
+  const location = { hostname: host, get href() { return page.entries[page.place].url; }, get pathname() { return new URL(location.href).pathname; } };
+  window.history = {
+    get state() { return page.entries[page.place].state; },
+    pushState(state, title, url) {
+      const entry = { url: new URL(url, location.href).href, state };
+      page.entries.splice(++page.place, Infinity, entry);
+    },
+    replaceState(state, title, url) { page.entries[page.place] = { url: new URL(url, location.href).href, state }; },
+  };
+  page.paths = () => page.entries.map((entry) => entry.url.slice(start.length) + (entry.state ? `:${entry.state}` : ''));
   page.play = (state, metadata = {}) => {
     window.__onlymusic = { getState: () => state, nowPlaying: () => JSON.stringify(metadata) };
   };
@@ -124,7 +138,7 @@ function makePage({ host = 'music.youtube.com', top = true } = {}) {
   };
   page.answers = {};
   vm.runInNewContext(code, {
-    window, location: { hostname: host },
+    window, location, URL,
     document: {
       querySelector: (selector) => page.single[selector] || null,
       querySelectorAll: many,
@@ -145,6 +159,7 @@ function makePage({ host = 'music.youtube.com', top = true } = {}) {
       return { ok: !!answer, status: answer ? 200 : 500, json: async () => answer };
     },
   }, { filename: 'player.js' });
+  page.window = window;
   page.api = window.__onlymusicPlayer;
   page.snapshot = () => JSON.parse(page.api.snapshot());
   page.take = () => page.pressed.splice(0);
@@ -227,6 +242,35 @@ assert.equal(page.api.play('q0:one'), false, 'an action on a changed page answer
   assert.equal(picked.snapshot().playerVisible, false);
   picked.play({ videoId: 'new', title: 'New song', artist: 'Someone', started: true });
   assert.equal(picked.snapshot().playerVisible, true, 'so does one with a song playing or paused');
+}
+
+// The page's player stays out of the history: going back leads to the page before, not to the player
+{
+  const visit = (view, state, url) => view.window.history.pushState(state, '', url);
+  const view = makePage();
+  visit(view, 'list', 'search?q=x');
+  visit(view, 'one', 'watch?v=one');
+  assert.deepEqual(view.paths(), ['', 'watch?v=one:one'], 'an open player takes the place of the page under it');
+  visit(view, 'two', 'watch?v=two');
+  view.window.history.replaceState('two!', '', 'watch?v=two');
+  visit(view, 'new', 'search?q=x');
+  assert.deepEqual(view.paths(), ['', 'search?q=x:list'], 'closed: the page is back, with what it knew');
+  visit(view, 'explore', 'explore');
+  assert.deepEqual(view.paths(), ['', 'search?q=x:list', 'explore:explore']);
+
+  visit(view, 'one', 'watch?v=one');
+  visit(view, 'album', 'browse/album');
+  assert.deepEqual(view.paths(), ['', 'search?q=x:list', 'explore:explore', 'browse/album:album'], 'to another page from the open player');
+
+  const linked = makePage();
+  linked.entries[0].url += 'watch?v=one';
+  visit(linked, 'home', '/');
+  assert.deepEqual(linked.paths(), [':home'], 'the app started with a song');
+
+  const unreadable = makePage();
+  unreadable.state = null;
+  visit(unreadable, 'one', 'watch?v=one');
+  assert.deepEqual(unreadable.paths(), ['', 'watch?v=one:one'], "with the web player the page's own history stays");
 }
 
 // Reporting
