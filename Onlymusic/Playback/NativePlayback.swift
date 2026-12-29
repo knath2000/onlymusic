@@ -73,7 +73,7 @@ final class NativePlayback {
     init(page: PagePlayer, diagnostics: DiagnosticsStore) {
         self.page = page
         self.diagnostics = diagnostics
-        autoStart = NativeAutoStart(isChosen: UserDefaults.standard.object(forKey: Self.choiceKey) as? Bool ?? false)
+        autoStart = NativeAutoStart(isChosen: UserDefaults.standard.object(forKey: Self.choiceKey) as? Bool ?? true)
         showChoice()
         appObservers.add(UIApplication.willResignActiveNotification) { [weak self] _ in
             // Taking over while the app is being left would touch the session during the lock.

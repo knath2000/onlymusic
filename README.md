@@ -2,7 +2,7 @@
 
 A personal-use iPhone app for listening to **YouTube Music without ads**, with **background playback**, lock-screen play/pause/seek/next/previous, and Google sign-in.
 
-Onlymusic does not rebuild YouTube Music. It wraps YouTube Music's own mobile web app (`music.youtube.com`) in a single `WKWebView` and adds a thin native Swift shell plus four injected scripts. Feeds, search, library, playlists, lyrics, queue, recommendations and sign-in are YouTube Music's own; streaming (SABR, PoToken, signature handling) stays with YouTube Music's own web player.
+Onlymusic does not rebuild YouTube Music. It wraps YouTube Music's own mobile web app (`music.youtube.com`) in a single `WKWebView` and adds a thin native Swift shell plus four injected scripts. Feeds, search, library, playlists, lyrics, queue, recommendations and sign-in are YouTube Music's own; streaming (SABR, PoToken, signature handling) stays with YouTube Music's own web player whenever native playback can't get a song.
 
 It is a **music-only sibling** of [Onlyu](../onlyu), which wraps `m.youtube.com` for video. The background-playback engine, remote-control ownership and adblock response-pruning layers are forked from Onlyu (same author). The video shell (watch web view, miniplayer, router/lifecycle, PiP/fullscreen, native queue, tab bar) is deliberately not carried over: YouTube Music already has a persistent player bar and queue.
 
@@ -17,7 +17,7 @@ It is a **music-only sibling** of [Onlyu](../onlyu), which wraps `m.youtube.com`
 | 2 | Background audio + lock-screen remote (play/pause/seek/next/previous, artwork) | 🟡 implemented (forked from Onlyu, YTM metadata + next/prev added); device passes positive, latest on build 6 (2026-12-26); detailed checklist in `docs/TESTING.md` §2 still to be recorded |
 | 3 | Ad blocking on a free account (player-response pruning + rules + cleanup) | 🟡 implemented (forked; YTM keys/prompts added); first device pass positive, free-account ad verification in `docs/TESTING.md` §3 still to be recorded |
 | 4 | YTM cleanup and polish (promo banners, sleep timer, diagnostics, app icon) | 🟡 cleanup and edge-to-edge neon app icon implemented; sleep timer planned |
-| 5 | Native AVPlayer / gapless playback | 🔶 one track on request, from the diagnostics sheet (build 6); gapless not started — see [docs/NATIVE_AUDIO.md](docs/NATIVE_AUDIO.md) |
+| 5 | Native AVPlayer / gapless playback | 🔶 plays every song by default, the web player is the fallback (build 12); iPhone checks open, gaps not measured — see [docs/NATIVE_AUDIO.md](docs/NATIVE_AUDIO.md) |
 
 ## How it works
 
@@ -48,7 +48,7 @@ Background playback uses the recipe Onlyu proved on device, refined after the 20
 3. Lock screen: `WebFallbackRemoteControl` publishes `MPNowPlayingInfoCenter` metadata/artwork/progress when they change (checked every 1 s while playing) and handles play/pause/toggle/seek/next/previous from `MPRemoteCommandCenter`. It never re-activates or re-categorizes the session while WebKit is playing.
 4. On returning to the foreground: remote targets/Now Playing are cleared, but the session is deactivated only if playback is idle.
 
-Native AVPlayer / gapless is a separate, documented phase: the web player stays the primary engine for v0.1, and [docs/NATIVE_AUDIO.md](docs/NATIVE_AUDIO.md) specifies how an `AVQueuePlayer` owner (or a handoff) plugs in without disturbing the proven web fallback.
+Since build 12 an `AVQueuePlayer` takes the sound over a few seconds after a song starts and plays on through the queue. The points above are for the web player, which takes over whenever native can't play a song, or always with Player: Web in the diagnostics sheet. See [docs/NATIVE_AUDIO.md](docs/NATIVE_AUDIO.md) §5.3.
 
 ## Quickstart
 
@@ -106,7 +106,7 @@ docs/                       Architecture, native audio, plan, setup, testing, us
 ## Ground rules
 
 - **No remote code.** All injected JavaScript ships inside the app bundle.
-- **No custom player as the primary engine.** In v0.1 playback stays in YouTube Music's web player. Native AVPlayer is an opt-in phase that must fall back to the web player on any failure.
+- **No player without the web player behind it.** Native AVPlayer plays by default, but the web player starts every pick and takes over on any failure.
 - **Default Safari-like user agent.** No `applicationNameForUserAgent`: Google refuses sign-in from web views that advertise themselves as embedded apps.
 - **Fail soft.** A broken injected script must never stop playback; each module is guarded, versioned and announces itself over the bridge.
 - **Personal-use posture.** No YouTube branding or "ad-free" promises in bundle display name or metadata; no App Store distribution.

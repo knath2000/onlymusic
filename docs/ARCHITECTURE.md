@@ -1,6 +1,6 @@
 # Architecture
 
-Onlymusic is a **web-native wrapper** for YouTube Music: `music.youtube.com`'s mobile web app is the entire product UI, and Swift provides only what the page cannot do on its own (background audio, lock-screen ownership, ad-response pruning, diagnostics). v0.1 is a single-web-view shell; native AVPlayer/gapless is designed in [NATIVE_AUDIO.md](NATIVE_AUDIO.md) as a later phase that plugs into the same shell.
+Onlymusic is a **web-native wrapper** for YouTube Music: `music.youtube.com`'s mobile web app is the entire product UI, and Swift provides only what the page cannot do on its own (background audio, lock-screen ownership, ad-response pruning, diagnostics). v0.1 is a single-web-view shell; native AVPlayer playback ([NATIVE_AUDIO.md](NATIVE_AUDIO.md) §5.3) is on by default since build 12 and plugs into the same shell.
 
 ## 1. Component overview
 
@@ -39,7 +39,7 @@ Onlymusic is a **web-native wrapper** for YouTube Music: `music.youtube.com`'s m
 | Concern | Owner | Why |
 | --- | --- | --- |
 | Home, search, library, playlists, queue, lyrics, sign-in | YouTube Music mobile web app | Zero UI work; account data and recommendations come for free; the player's screens are native (§8) and read the queue and lyrics from the page. |
-| Streaming (SABR, UMP, PoToken, signatures) | YouTube Music web player (`WEB_REMIX`) | The page has the tokens and player JS. A third-party extractor cannot keep up; native AVPlayer is deferred to a later phase with web fallback. |
+| Streaming (SABR, UMP, PoToken, signatures) | YouTube Music web player (`WEB_REMIX`) | The page has the tokens and player JS. A third-party extractor cannot keep up; Native AVPlayer uses the direct streams that exist and falls back to it. |
 | No player ads | `adblock.js` (player/feed response pruning) + `adblock-rules.json` + fallback dismissals | The player only schedules ads when its response contains ad fields. Pruning before the player reads the response removes the ad break at the source; host rules and DOM cleanup are supporting layers. |
 | Background audio | `PlaybackAudioSession` + `BackgroundPlaybackKeeper` + `background.js` | WebKit needs the `.playback` session and `audio` background mode; the page must believe it is visible; native undoes the system transition pauses while the app is leaving. |
 | Lock-screen controls, artwork, progress | `WebFallbackRemoteControl` + `music.js` | Only an exclusive (non-mixable) session can own Now Playing. Metadata, artwork and progress are republished when they change; remote commands are forwarded to the page. |

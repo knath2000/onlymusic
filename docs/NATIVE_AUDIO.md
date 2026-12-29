@@ -1,13 +1,10 @@
 # Native AVPlayer / gapless playback
 
-Status: **N1 (one track, on request) works on the iPhone in build 5 (§5.2); several N1 checks are still open.** The web player is still the default. v0.1 ships web playback (YouTube Music's own
-player in `WKWebView`) with the background and lock-screen engine forked from Onlyu. This document
-is the plan for adding a native `AVPlayer`/`AVQueuePlayer` owner so tracks can be gapless (and
-optionally crossfaded) without giving up the web fallback.
+Status: **native plays every song by default since build 12 (§5.3); its iPhone checks are open** (TESTING §5.3).
+The web player starts every pick and is the fallback. Sections 1–4 are the plan from before it was built.
 
-The guiding rule: **the web player stays the default engine.** Native playback is an opt-in owner
-that must fall back to the web player at the current position on any error (no direct stream,
-ads in the response, signature failure, AVFoundation failure, 10 s without progress).
+The guiding rule: native must fall back to the web player at the current position on any error (no direct
+stream, ads in the response, AVFoundation failure, 10 s without progress).
 
 ## 1. What “native AVPlayer / gapless” means here
 
