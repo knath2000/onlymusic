@@ -105,6 +105,14 @@ nonisolated extension PageCall {
         PageCall(.music, "resumeFromNative", .text(videoId), time.map(Argument.number) ?? .null, .flag(playing))
     }
 
+    /// For a song the page may not have loaded.
+    static func takeSong(key: String, videoId: String, time: Double, playing: Bool) -> PageCall {
+        PageCall(.music, "takeSong", .text(key), .text(videoId), .number(max(0, time)), .flag(playing))
+    }
+
+    /// Answers the page's own song.
+    static let holdForNative = PageCall(.music, "holdForNative")
+
     static func skipFromNative(forward: Bool) -> PageCall {
         PageCall(.music, "skipFromNative", .flag(forward))
     }
@@ -121,8 +129,12 @@ nonisolated extension PageCall {
     static let closePlayer = PageCall(.player, "closePlayer")
     static let saveQueue = PageCall(.player, "saveQueue")
     /// For the current song. Pressing the one that is on turns it off.
-    static let like = PageCall(.player, "like")
-    static let dislike = PageCall(.player, "dislike")
+    static func like(_ videoId: String) -> PageCall { PageCall(.player, "like", .text(videoId)) }
+    static func dislike(_ videoId: String) -> PageCall { PageCall(.player, "dislike", .text(videoId)) }
+    /// The web player is about to go on.
+    static let takeBack = PageCall(.player, "takeBack")
+    /// Native's song, while the page stays on another. "" ends it.
+    static func follow(_ videoId: String) -> PageCall { PageCall(.player, "follow", .text(videoId)) }
     /// JSON for `Lyrics` and `Comments`, later: only for `PagePlayer.load`.
     static let lyrics = PageCall(.player, "lyrics")
     static let comments = PageCall(.player, "comments")
@@ -161,6 +173,7 @@ nonisolated struct WebNowPlaying: Decodable {
     let endOfQueue: Bool
     /// background.js says background audio is meant to be running.
     let intent: Bool
+    var ad: Bool?
 }
 
 /// `music.js` loadedTrack().

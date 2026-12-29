@@ -22,7 +22,7 @@ struct QueueSheet: View {
                     if let snapshot {
                         autoplay(snapshot)
                         if snapshot.autoplay {
-                            ForEach(snapshot.upcoming) { row($0, isCurrent: false, canMove: false) }
+                            ForEach(snapshot.upcoming) { row($0, isCurrent: $0.key == snapshot.currentKey, canMove: false) }
                         }
                     }
                 }

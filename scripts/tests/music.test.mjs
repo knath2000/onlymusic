@@ -111,7 +111,7 @@ Object.defineProperty(globalThis, 'navigator', {
 const code = fs.readFileSync(process.argv[2], 'utf8');
 vm.runInThisContext(code, { filename: 'music.js' });
 
-assert.ok(messages.some((m) => m.type === 'scriptInstalled' && m.script === 'music' && m.version === '0.6.1'), 'scriptInstalled posted');
+assert.ok(messages.some((m) => m.type === 'scriptInstalled' && m.script === 'music' && m.version === '0.7.0'), 'scriptInstalled posted');
 const api = window.__onlymusic;
 assert.ok(api, 'api global set');
 assert.equal(api.hasPlayerApi(), true, 'playerApi found');
@@ -138,7 +138,7 @@ assert.equal(calls.previousVideo, 1);
 const nowPlaying = () => JSON.parse(api.nowPlaying());
 let now = nowPlaying();
 assert.deepEqual(now, { videoId: 'abc12345678', title: 'Test Song', artist: 'Test Artist', artwork: '', duration: 180,
-  elapsed: 42.5, rate: 1, playing: true, buffering: false, ended: false, endOfQueue: false, intent: false });
+  elapsed: 42.5, rate: 1, playing: true, buffering: false, ended: false, endOfQueue: false, ad: false, intent: false });
 window.navigator.mediaSession.metadata = { title: 'Page title', artist: 'Page artist', artwork: [{ src: 'small' }, { src: 'large' }] };
 window.__onlymusicBg = { shouldBePlaying: () => true };
 now = nowPlaying();
@@ -325,6 +325,54 @@ api.yieldToNative(ID);
 const nextBefore = calls.nextVideo;
 assert.equal(api.skipFromNative(true), true);
 assert.deepEqual([handoff.active(), calls.nextVideo, bgCalls.pop()], [false, nextBefore + 1, 'skip']);
+
+// Native played on from its own queue: the page loads that song before it gets the sound.
+{
+  const loaded = playerApi.getVideoData;
+  const keys = [];
+  let id = ID;
+  playerApi.getVideoData = () => ({ video_id: id });
+  window.__onlymusicPlayer = { play: (key) => { keys.push(key); return key !== 'q9:gone'; } };
+  api.yieldToNative(ID); bgCalls.length = 0; calls.seekTo = null;
+  assert.equal(api.takeSong('q3:later123456', 'later123456', 60, true), true);
+  assert.deepEqual([handoff.active(), keys], [false, ['q3:later123456']]);
+  await wait(250);
+  assert.deepEqual([calls.seekTo, bgCalls], [null, ['skip']], 'waits for the song');
+  id = 'version2345';
+  video.readyState = 1;
+  await wait(250);
+  assert.equal(calls.seekTo, null, 'and until it can be moved');
+  video.readyState = 4;
+  await wait(250);
+  assert.deepEqual([calls.seekTo, bgCalls.pop()], [60, 'play'], "also if it is the song's other version");
+  id = ID;
+  api.yieldToNative(ID); bgCalls.length = 0; calls.seekTo = null;
+  api.takeSong('q3:later123456', 'later123456', 0, false);
+  id = 'later123456';
+  await wait(250);
+  assert.deepEqual([calls.seekTo, bgCalls.pop()], [null, 'pause'], 'from the start, and paused as native was');
+  id = ID;
+  api.yieldToNative(ID); bgCalls.length = 0;
+  assert.equal(api.takeSong('q9:gone', 'gone', 0, true), false, 'a song the page no longer has');
+  assert.equal(api.takeSong(`q0:${ID}`, ID, 33, true), true);
+  assert.deepEqual([calls.seekTo, bgCalls.pop()], [33, 'play'], 'the song it still has loaded');
+
+  // It couldn't be heard: native goes on, and a song that loads late stays quiet.
+  api.takeSong('q3:later123456', 'later123456', 60, true);
+  calls.seekTo = null; bgCalls.length = 0;
+  assert.equal(api.holdForNative(), ID);
+  assert.deepEqual([handoff.active(), bgCalls], [true, ['pause']]);
+  id = 'later123456';
+  await wait(250);
+  assert.deepEqual([calls.seekTo, bgCalls.length], [null, 1]);
+  id = ID;
+  api.resumeFromNative(ID, null, false);
+  playerApi.getVideoData = loaded;
+  delete window.__onlymusicPlayer;
+}
+playerApi.getPresentingPlayerType = () => 2;
+assert.equal(JSON.parse(api.nowPlaying()).ad, true, 'an ad is reported');
+playerApi.getPresentingPlayerType = () => 1;
 
 // The page's player bar shows native and controls it.
 const barCalls = [];

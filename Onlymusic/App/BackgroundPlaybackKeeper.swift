@@ -130,6 +130,11 @@ final class BackgroundPlaybackKeeper {
         webFallbackRemote.install()
     }
 
+    /// Native goes on after the web player stayed silent: its lock-screen controls replace these.
+    func nativeWillTake() {
+        webFallbackRemote.uninstall()
+    }
+
     /** Fires when the app is interactive again, or after a transient inactive state (Control Center). */
     private func handleDidBecomeActive() {
         transition += 1

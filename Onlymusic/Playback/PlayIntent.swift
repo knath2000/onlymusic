@@ -109,6 +109,15 @@ nonisolated struct PlayIntent {
         return resume
     }
 
+    /// Another song was picked, or next or previous was pressed: it is meant to be heard.
+    mutating func songPicked() {
+        _ = want(true)
+    }
+
+    mutating func queueEnded() {
+        _ = want(false)
+    }
+
     /// Headphones, Bluetooth or the car went away: never carry on through the speaker.
     mutating func outputLost() {
         _ = want(false)

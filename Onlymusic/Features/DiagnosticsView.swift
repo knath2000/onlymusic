@@ -7,7 +7,7 @@ struct DiagnosticsView: View {
     @ObservedObject var store: DiagnosticsStore
     let onReload: () -> Void
     let onTestStream: () -> Void
-    let onToggleNative: () -> Void
+    let onChoosePlayer: (Bool) -> Void
 
     @Environment(\.dismiss) private var dismiss
     @State private var didCopy = false
@@ -15,10 +15,10 @@ struct DiagnosticsView: View {
     var body: some View {
         NavigationStack {
             List {
+                nativeSection
                 appSection
                 scriptsSection
                 if !store.stats.isEmpty { statsSection }
-                nativeSection
                 streamSection
                 navigationSection
                 logsSection
@@ -97,19 +97,22 @@ struct DiagnosticsView: View {
 
     private var nativeSection: some View {
         Section {
-            row("Playback owner", store.playbackOwner.rawValue)
-            if let connected = store.nativeBarConnected {
-                row("Player bar", connected ? "connected" : "not connected")
+            Picker("Player", selection: Binding(get: { store.playsNatively }, set: { onChoosePlayer($0) })) {
+                Text("Native").tag(true)
+                Text("Web").tag(false)
             }
-            Button(store.playbackOwner == .web ? "Play this track natively" : "Return to web player",
-                   action: onToggleNative)
+            .pickerStyle(.segmented)
+            row("Playing now", store.playbackOwner.rawValue)
+            if store.playsNatively, let until = store.nativePausedUntil, until > Date() {
+                row("Native tries again at", until.formatted(date: .omitted, time: .shortened))
+            }
             if let note = store.nativeNote {
                 Text(note).font(.caption).foregroundStyle(Color.secondary)
             }
         } header: {
-            Text("Native playback")
+            Text("Player")
         } footer: {
-            Text("Plays only the current track with Apple's player, then goes back to the web player. The page's player bar shows and controls it. YouTube's history won't include the part played natively.")
+            Text("Native plays songs with Apple's player, and the web player takes over when a song can't be played that way. Web always uses YouTube Music's own player. YouTube's history misses most songs played natively.")
         }
     }
 
@@ -190,6 +193,6 @@ struct DiagnosticsView: View {
 }
 
 #Preview {
-    DiagnosticsView(store: DiagnosticsStore(), onReload: {}, onTestStream: {}, onToggleNative: {})
+    DiagnosticsView(store: DiagnosticsStore(), onReload: {}, onTestStream: {}, onChoosePlayer: { _ in })
         .preferredColorScheme(.dark)
 }

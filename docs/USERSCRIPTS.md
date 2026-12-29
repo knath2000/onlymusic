@@ -202,13 +202,15 @@ page load.
 
 ### 3.5 Hand-over to the native player
 
-Used by `NativePlayback` (NATIVE_AUDIO §5.2). `window.__onlymusicHandoff` (`active()`, `isPlaying()`)
+Used by `NativePlayback` (NATIVE_AUDIO §5.3). `window.__onlymusicHandoff` (`active()`, `isPlaying()`)
 makes `background.js` stand down while native has the sound.
 
 | Call | Effect |
 | --- | --- |
 | `yieldToNative(videoId)` | Pauses the page; returns JSON `{ time, artwork }`, `'wait'` while the page is loading, or `''` (other track, ad, already native) |
 | `resumeFromNative(videoId, time, playing)` | Ends native mode; seeks unless `time` is null, then plays or stays paused. Another track is left alone |
+| `takeSong(key, videoId, time, playing)` | As `resumeFromNative`, also for a song the page doesn't have loaded: plays its row, waits for it (15 s at most), then seeks |
+| `holdForNative()` | Native goes on although the page had the sound; answers the page's song |
 | `skipFromNative(forward)` | Ends native mode and goes to the next or previous track |
 | `updateNative(playing, time)` | Native's state, once a second on screen and on every change. True if the page's player bar shows it |
 
@@ -320,7 +322,7 @@ from the last one.
 ### 5.2 Actions
 
 All answer whether they could be done: `play(key)`, `move(key, to)`, `selectChip(index)`, `saveQueue()`,
-`toggleShuffle()`, `cycleRepeat()` (none → all → one), `toggleAutoplay()`, `like()`, `dislike()`,
+`toggleShuffle()`, `cycleRepeat()` (none → all → one), `toggleAutoplay()`, `like(videoId)`, `dislike(videoId)`,
 `closePlayer()`, `showNative(on)`, `menu(key)` (JSON rows) and `runMenu(key, id)`.
 
 - **Menu rows:** running a row's endpoint isn't enough (Play next does nothing that way), so
@@ -331,7 +333,19 @@ All answer whether they could be done: `play(key)`, `move(key, to)`, `selectChip
 - **`showNative(on)`** hides the page's player and mini bar with CSS. They keep their place.
 - With repeat-all and one song in the queue, the page's Next does nothing. That is YouTube Music's rule.
 
-### 5.3 Going back
+### 5.3 Another song than the page's
+
+Native plays on from its own queue while the page stays paused on an older song.
+
+- **`follow(videoId)`** makes one `next` request for that song: its lyrics and comments tabs and its like button.
+  The snapshot's `about` names the song that `like`, `hasLyrics` and `hasComments` are for. `''` or the page's own
+  song ends it. The page isn't moved: `SET_INDEX` would make it play.
+- **`like(videoId)`, `dislike(videoId)`** refuse any other song than that one. For a followed song the page's own
+  button element is made off screen from the song's data and pressed.
+- **`takeBack()`**, before the web player goes on, also puts the page's place right after changes to the queue.
+- The page's own song can't be removed meanwhile: the page would play the one after it.
+
+### 5.4 Going back
 
 The page adds `/watch` to the history when its player opens, and the page under it again when it closes.
 Going back then opened the player, and closing it added the page once more, so there was no way past it.
@@ -339,7 +353,7 @@ Going back then opened the player, and closing it added the page once more, so t
 it, which gets its address and state back when the player closes. Only while the page can be read; with the
 web player the history stays the page's own.
 
-### 5.4 Lyrics and comments
+### 5.5 Lyrics and comments
 
 `lyrics()` and `comments()` answer a promise of JSON, or `''`. One request per song each; a failure isn't
 kept. The comments answer has the count.

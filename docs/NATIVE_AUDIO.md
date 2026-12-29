@@ -279,29 +279,36 @@ the audio category never changed. Not yet tested on the iPhone (TESTING §5.2, N
 Not covered: gapless, preloading, history and Premium quality. The audio segments carry no visible
 trimming information, so N2 must measure whether gaps are inaudible.
 
-### 5.3 Native player for every song (in progress)
+### 5.3 Native player for every song
 
-Built: the native player's screens (ARCHITECTURE §8), over the web player's sound. Planned: native sound
-that carries on through the queue.
+Built in build 12: `NativePlayback` plays the queue, `NativeQueue` decides what is next, `NativeAutoStart`
+decides when to start. Player: Native / Web in the diagnostics sheet is the only setting.
 
-Tried in a throwaway copy, simulator, signed out, 2026-12-27, with a test tone as native's sound:
+| Situation | What happens |
+| --- | --- |
+| A song is picked in the page | The web player starts it. Native takes over after 1 s of steady playback, app open, no ad |
+| A song ends; next; previous; a pick in the native queue | Native plays it. The page stays paused on the song it handed over |
+| The last known song, with autoplay on | The web player plays it, so that the page adds more songs. Native takes over again if the app is open |
+| Native can't get or play a song | The web player plays it from the same position. Native tries again with the next song |
+| 3 refusals in a row | Web only for 15 minutes |
+| That web song isn't heard within 8 s, app away | Native goes on with the song after it, 3 times at most |
+| iOS ends the page while the app is away | Native plays on; the page is loaded again on return, with the queue YouTube then gives |
 
-- **The page can follow silently.** While native played, the page went to its next song muted and was
-  paused again. It loaded in 0.6–2.3 s, three out of three, two of them in the background. Native's
-  position never stopped and the audio category never changed. The iPhone still has to confirm this, and
-  that the lock screen stays native's.
-- **The page reports a followed song as played** (`/api/stats/playback`), but with only the fraction of
-  a second it ran (`watchtime`). Whether that is enough for Recently played, and whether recommendations
-  take it for a skip, needs a signed-in check before native becomes the default.
-- **On the iPhone, following interrupts native (2026-12-28, build 9).** With the app open, all 3 song changes
-  paused native for good: the interruption began while the page was changing song, and ended without asking
-  native to resume. The simulator didn't show this. The page was muted, so muting isn't enough there. The
-  likely cause is the page starting its own playback; that isn't proven.
-- **Next to try:** native plays from its own copy of the queue and the page only moves its queue marker
-  (`SET_INDEX`), without loading the song. Whether that starts no media is untested.
-- **Before native becomes the default:** find a way to follow that doesn't interrupt native (or let native play
-  from its own copy of the queue and have the page catch up later), then test it locked on the iPhone, and
-  confirm Recently played.
+**The page is left alone.** Moving its place (`SET_INDEX`) makes it load and play, and on the iPhone that
+interrupted native at 3 of 3 song changes (build 9). With the page left alone: 4 of 4 fine on the iPhone with
+the app open (build 9012, a throwaway copy), and in the simulator open and locked. Like, lyrics and comments
+for native's song come from one `next` request (USERSCRIPTS §5.3).
+
+**The next stream** is asked for once, 10 s into a song, and waits in the `AVQueuePlayer`.
+
+**Shuffle** makes YouTube Music start another song, also with the web player. It starts in the web player and
+native takes over.
+
+**Known cost:** the page only plays the songs the web player starts, so most songs heard natively probably
+don't reach Recently played or the recommendations. Accepted for now.
+
+**Open:** song changes while locked, the web player taking over another song, and the gap between songs, all on
+the iPhone (TESTING §5.3).
 
 ## 6. Risks and non-goals
 

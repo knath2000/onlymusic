@@ -196,6 +196,23 @@ the same for the sound:
 
 ---
 
+### 2026-12-29 — native for every song (build 12)
+
+- **Reported on a throwaway copy (build 9012):** sound and lock screen moved to the next song, the bottom bar kept
+  the old name. Fixed: native's song is the current one on every screen.
+- **That copy on the iPhone:** 4 song changes with the app open, no interruption, 5 of 5 streams accepted. No
+  change while locked was recorded.
+- **Build 12, simulator, signed out, an album with audio only:** native starts by itself; song ends, next, previous,
+  picks, two quick skips; the same locked; comments of native's song; reorder; repeat one; the queue's end
+  with autoplay off; the last known song goes to the web player in 0.5 s, locked; Player: Web and back.
+- **Forced failures:** at the start, during a song and for the next song, open and locked: the web player plays the
+  same song from the same position. The page's process ended while locked: native played on for two songs and the
+  page came back on return. Page and streams both gone: stops after 3 tries and shows paused.
+- **Not tested there:** likes (signed out), lyrics (the album has none), calls, headphones.
+- **iPhone:** not run yet (§5.3).
+
+---
+
 ## 1. Install, page load, sign-in (Phase 1 — installed and in use; record rows)
 
 | # | Step | Expected |
@@ -283,9 +300,9 @@ Read the results with the decision table in [NATIVE_AUDIO.md](NATIVE_AUDIO.md) �
 Results so far, 2026-12-26 (N0.1, 2 of 5): two audio-only songs, home Wi-Fi, IPv6: `app: result=ok`
 in 5 of 5 requests, no ads; page ciphered with ads.
 
-### 5.2 N1: play one track natively (build 5 and later)
+### 5.2 N1: play one track natively (builds 5–11)
 
-Diagnostics sheet → "Play this track natively". Each start also adds a stream-test line, so these
+Replaced by §5.3 in build 12. Diagnostics sheet → "Play this track natively". Each start also adds a stream-test line, so these
 runs count towards N0.1–N0.3.
 
 Build 3, iPhone, 2026-12-26, home Wi-Fi IPv6: stream found 3 of 3 times (one song), but native paused
@@ -310,7 +327,24 @@ N1.4–N1.6 are still open.
 | N1.10 | Lock for a minute, unlock; then return to web, next, track end | The page shows native's position; the web player is audible afterwards |
 | N1.6 | 5 different tracks, 2 on cellular, 2 the next day | Note any `result=bot` |
 
-### 5.3 Later milestones
+### 5.3 Native for every song (build 12)
+
+Copy the diagnostics after each group.
+
+| # | Check | Expected |
+| --- | --- | --- |
+| N2.1 | Play 10 songs, at least 5 of them locked | No stop. Bar, full player, queue and lock screen show the song that is heard; short gaps |
+| N2.2 | Like a song after a song change; open its lyrics | Right song in both |
+| N2.3 | Next, previous, pause, seek; in the app and on the lock screen | Works at once |
+| N2.4 | Pick songs in the page and in the queue; reorder; repeat one | Native plays them; the page stays silent |
+| N2.5 | Headphones out; a call | Paused; resumes after the call |
+| N2.6 | Airplane mode during a song | The web player takes over or the player shows paused; no endless loop |
+| N2.7 | Player: Web, restart the app | Still web. Back to Native: takes over within a few seconds |
+
+`ONLYMUSIC_NATIVE_FAIL=start`, `play` or `next` (Debug, launch environment) makes the start, the playing song after
+8 s, or every later stream fail.
+
+### 5.4 Later milestones
 
 Use the acceptance table in [NATIVE_AUDIO.md](NATIVE_AUDIO.md) §5 (N0–N5). Baseline rule: any
 failure in a native milestone must land back on web playback at the same position with lock-screen

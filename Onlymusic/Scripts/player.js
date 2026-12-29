@@ -6,13 +6,14 @@
 //   1. snapshot(): the queue, the current song and the player's settings, posted when they change.
 //   2. Actions, asked for by name: the page's own data for them (endpoints, tokens) stays here.
 //   3. lyrics() and comments(), loaded when asked for.
+//   4. follow(): like, lyrics and comments for native's song while the page stays on another.
 //
 // It reads YouTube Music's internal store and presses the page's own controls. If any of that is
 // missing the snapshot says `ready: false` and the app shows the web player instead.
 (function () {
   'use strict';
 
-  var VERSION = '0.4.0';
+  var VERSION = '0.5.0';
   var SCRIPT = 'player';
 
   function post(payload) {
@@ -174,9 +175,16 @@
     return ((state.playerPage || {}).playerPageTabs || []).map(function (tab) { return tab.tabRenderer || {}; });
   }
 
+  // Native's song while it isn't the page's: `{ videoId, tabs, like }`, the last two once they are
+  // loaded. The page itself isn't moved: that would start its player and interrupt native.
+  var followed = null;
+
+  /** The tabs of the song that is heard. */
+  function songTabs(state) { return followed ? followed.tabs || [] : tabs(state); }
+
   function lyricsId(state) {
     var found = '';
-    tabs(state).forEach(function (tab) {
+    songTabs(state).forEach(function (tab) {
       try {
         var browse = tab.endpoint.browseEndpoint;
         var type = browse.browseEndpointContextSupportedConfigs.browseEndpointContextMusicConfig.pageType;
@@ -188,7 +196,7 @@
 
   function commentsToken(state) {
     var found = '';
-    tabs(state).forEach(function (tab) {
+    songTabs(state).forEach(function (tab) {
       try {
         // Only the comments tab starts with a section list that is still to be loaded.
         var next = tab.content.sectionListRenderer.continuations[0];
@@ -237,7 +245,8 @@
       shuffle: !!queue.shuffleEnabled,
       repeat: String(queue.repeatMode || 'NONE'),
       chips: chipsOf(state).map(function (chip) { return { title: text(chip.text), selected: !!chip.isSelected }; }),
-      like: current ? likeStatus(state, current.videoId) : 'INDIFFERENT',
+      about: followed ? followed.videoId : current ? current.videoId : '',
+      like: followed ? followedLike(state) : current ? likeStatus(state, current.videoId) : 'INDIFFERENT',
       hasLyrics: !!lyricsId(state),
       hasComments: !!commentsToken(state),
       playerOpen: open,
@@ -329,14 +338,32 @@
     return true;
   }
 
+  // YouTube starts another song with it, whichever player has the sound.
   action('toggleShuffle', function () { return call(find('ytmusic-player-controls'), 'onShuffleButtonClick'); });
   action('cycleRepeat', function () { return call(find('ytmusic-player-controls'), 'onRepeatButtonClick'); });
   action('closePlayer', function () { return call(find('ytmusic-player-page'), 'onCollapseButtonClick'); });
   action('toggleAutoplay', function () { return press(find('ytmusic-player-page #automix')); });
 
-  function pressLike(method) {
+  function followedLike(state) {
+    var known = ((state.likeStatus || {}).videos || {})[followed.videoId];
+    return String(known || (followed.like && followed.like.likeStatus) || 'INDIFFERENT');
+  }
+
+  /** A song the page isn't on has no button there: one is made from its own data, off screen. */
+  function pressFollowedLike(method) {
+    var data = followed.like;
+    if (!data || !data.target || data.target.videoId !== followed.videoId) { return false; }
+    var fresh = Object.assign({}, data, { likeStatus: followedLike(pageState()) });
+    offScreen('ytmusic-like-button-renderer', fresh, function (element) { call(element, method); });
+    return true;
+  }
+
+  /** Never rates another song than `videoId`. */
+  function pressLike(method, videoId) {
+    if (followed) { return followed.videoId === videoId && pressFollowedLike(method); }
     var state = pageState();
     var current = songOf(state.queue.items[currentPlace(state.queue)]);
+    if (!current || (videoId && current.videoId !== videoId)) { return false; }
     var button = all(document, 'ytmusic-like-button-renderer').filter(function (element) {
       var data = dataOf(element);
       return !!(current && data && data.target && data.target.videoId === current.videoId);
@@ -344,8 +371,8 @@
     return call(button, method);
   }
   // As in the page: pressing the one that is already on turns it off.
-  action('like', function () { return pressLike('onLikeTap'); });
-  action('dislike', function () { return pressLike('onDislikeTap'); });
+  action('like', function (videoId) { return pressLike('onLikeTap', videoId); });
+  action('dislike', function (videoId) { return pressLike('onDislikeTap', videoId); });
 
   function elementFor(selector, data) {
     return all(document, selector).filter(function (element) { return dataOf(element) === data; })[0];
@@ -371,6 +398,8 @@
 
   /** The page keeps its place in the queue as a number, which can hold another song after an edit. */
   function keepPlace(playing) {
+    // It would start the page's player under native. The page's marked row is right anyway.
+    if (followed) { return; }
     var queue = pageState().queue;
     var place = queue.items.indexOf(playing);
     if (place >= 0 && place !== queue.selectedItemIndex) { store().dispatch({ type: 'SET_INDEX', payload: place }); }
@@ -454,6 +483,7 @@
   /** The rows this app can run. Download is another kind of row and is left out. */
   function menuRows(song) {
     var items = [];
+    var isPagesOwn = !!followed && song === songOf(pageState().queue.items[currentPlace(pageState().queue)]);
     try { items = song.menu.menuRenderer.items || []; } catch (e) { return []; }
     var rows = [];
     items.forEach(function (item) {
@@ -461,6 +491,8 @@
       if (!ROWS[kind]) { return; }
       var data = item[kind];
       if (editsMix(data)) { return; }
+      // Without its own song the page would play the one after it, over native.
+      if (isPagesOwn && (data.icon || {}).iconType === 'REMOVE') { return; }
       var on = kind === 'toggleMenuServiceItemRenderer' && isOn(data, song);
       rows.push({
         kind: kind,
@@ -501,17 +533,24 @@
   });
 
   function pressRow(row) {
+    offScreen(ROWS[row.kind], row.data, function (element) {
+      press(element.querySelector('a, tp-yt-paper-item') || element);
+    });
+    return true;
+  }
+
+  /** Makes one of the page's elements where nobody sees it, and runs `act` on it once it is ready. */
+  function offScreen(name, data, act) {
     var host = document.createElement('div');
     host.style.cssText = 'position:fixed;left:-9999px;top:0;width:300px;height:60px;overflow:hidden';
     host.setAttribute('aria-hidden', 'true');
-    var element = document.createElement(ROWS[row.kind]);
+    var element = document.createElement(name);
     host.appendChild(element);
     find('ytmusic-app').appendChild(host);
-    element.data = row.data;
-    setTimeout(function () { press(element.querySelector('a, tp-yt-paper-item') || element); }, ROW_READY_MS);
+    element.data = data;
+    setTimeout(function () { act(element); }, ROW_READY_MS);
     // It hears the answer to its own request, so it stays for a while.
     setTimeout(function () { host.remove(); }, ROW_LIFE_MS);
-    return true;
   }
 
   // ===========================================================================
@@ -532,7 +571,46 @@
     });
   }
 
+  /**
+   * Native plays this song and the page stays where it is. Its like button, lyrics and comments are
+   * asked for once. '' or the page's own song: the page is right again.
+   */
+  action('follow', function (videoId) {
+    var state = pageState();
+    var own = state && songOf(state.queue.items[currentPlace(state.queue)]);
+    if (!videoId || (own && own.videoId === videoId)) {
+      if (followed) { followed = null; scheduleReport(); }
+      return true;
+    }
+    if (followed && followed.videoId === videoId) { return true; }
+    var song = followed = { videoId: String(videoId), tabs: null, like: null };
+    scheduleReport();
+    request('next', { videoId: song.videoId }).then(function (answer) {
+      try {
+        song.tabs = answer.contents.singleColumnMusicWatchNextResultsRenderer.tabbedRenderer
+          .watchNextTabbedResultsRenderer.tabs.map(function (tab) { return tab.tabRenderer || {}; });
+      } catch (e) { song.tabs = []; }
+      try {
+        song.like = answer.playerOverlays.playerOverlayRenderer.actions
+          .map(function (item) { return item.likeButtonRenderer; }).filter(present)[0] || null;
+      } catch (e) { /* no like button */ }
+    }).catch(function (e) {
+      song.tabs = [];
+      log('warn', 'follow failed: ' + ((e && e.message) || 'error').slice(0, 60));
+    }).then(scheduleReport);
+    return true;
+  });
+
+  /** The web player goes on: its place is put right if the queue has changed under native. */
+  action('takeBack', function () {
+    if (followed) { followed = null; scheduleReport(); }
+    var queue = pageState().queue;
+    keepPlace(queue.items[currentPlace(queue)]);
+    return true;
+  });
+
   function currentVideoId() {
+    if (followed) { return followed.videoId; }
     var state = pageState();
     var song = state && songOf(state.queue.items[currentPlace(state.queue)]);
     return song ? String(song.videoId) : '';
@@ -543,6 +621,7 @@
    * until then. The comments token holds the ID of its song.
    */
   function tabsAreLate() {
+    if (followed) { return !followed.tabs; }
     try {
       var queue = pageState().queue;
       var token = commentsToken(pageState());

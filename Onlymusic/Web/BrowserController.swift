@@ -23,8 +23,8 @@ final class BrowserRootView: UIView {
 ///  - `music.js` handles YouTube Music specifics (idle prompt, `_lact`, playerApi transport);
 ///  - `ui-cleanup.js` hides promo banners and "Open in app" links.
 ///
-/// There is deliberately no second web view, no native tab bar and no custom queue. One track can
-/// be played natively on request (`NativePlayback`, docs/ARCHITECTURE.md §8).
+/// There is deliberately no second web view, no native tab bar and no custom queue screen: `NativePlayback`
+/// plays the page's queue with AVPlayer (docs/ARCHITECTURE.md §8).
 @MainActor
 final class BrowserController: NSObject {
     static let startURL = URL(string: "https://music.youtube.com/")!
@@ -45,6 +45,9 @@ final class BrowserController: NSObject {
     private let pathMonitor = NWPathMonitor()
     private var failedURL: URL?
     private var hasLoadedPage = false
+    /// iOS ended the page while native played with the app away.
+    private var isPageGone = false
+    private let appObservers = NotificationObservers()
 
     init(diagnostics: DiagnosticsStore) {
         self.diagnostics = diagnostics
@@ -55,6 +58,7 @@ final class BrowserController: NSObject {
         // Keeps web audio alive in the background and owns the lock-screen controls.
         let keeper = BackgroundPlaybackKeeper(page: page, native: native, diagnostics: diagnostics)
         native.onRelease = { [weak keeper] in keeper?.nativeDidRelease() }
+        native.onRescue = { [weak keeper] in keeper?.nativeWillTake() }
 
         self.webView = webView
         self.page = page
@@ -81,6 +85,10 @@ final class BrowserController: NSObject {
 
         installOfflineView()
         installHiddenDiagnosticsGesture()
+        appObservers.add(UIApplication.didBecomeActiveNotification) { [weak self] _ in
+            guard let self, self.isPageGone else { return }
+            self.recoverPage()
+        }
         loadStartPage()
     }
 
@@ -145,21 +153,10 @@ final class BrowserController: NSObject {
         await page.decode(LoadedTrack.self, from: .loadedTrack)
     }
 
-    // MARK: Native playback (docs/NATIVE_AUDIO.md, N1)
+    // MARK: Native playback (docs/NATIVE_AUDIO.md §5.3)
 
-    /// Plays the loaded track natively, or gives the sound back to the web player.
-    func toggleNative() {
-        guard diagnostics.playbackOwner == .web else {
-            native.returnToWeb()
-            return
-        }
-        Task {
-            guard let track = await loadedTrack() else {
-                diagnostics.nativeNote = "No track is loaded. Play one first."
-                return
-            }
-            await native.start(track, vpn: usesVPN)
-        }
+    func choosePlayer(native isNative: Bool) {
+        native.choose(native: isNative)
     }
 
     // MARK: Offline
@@ -254,6 +251,16 @@ extension BrowserController: WKNavigationDelegate {
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         diagnostics.log("web content process terminated; reloading", script: "web", level: .warn)
+        if native.ownsPlayback, UIApplication.shared.applicationState != .active {
+            // Native has its own queue and plays on; loading the page now could interrupt it.
+            isPageGone = true
+            return
+        }
+        recoverPage()
+    }
+
+    private func recoverPage() {
+        isPageGone = false
         if let event = native.pageLost() { recovery.note(event) }
         player.pageLost()
         recovery.recover(fallback: Self.startURL)

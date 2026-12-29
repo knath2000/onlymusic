@@ -28,7 +28,7 @@ final class BrowserModel: ObservableObject {
         Task { await browser.runStreamProbe() }
     }
 
-    func toggleNative() {
-        browser.toggleNative()
+    func choosePlayer(native: Bool) {
+        browser.choosePlayer(native: native)
     }
 }

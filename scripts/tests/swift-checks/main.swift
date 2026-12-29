@@ -69,5 +69,7 @@ checkNavigation()
 checkTrackGuard()
 checkPlayIntent()
 checkPlayerSnapshot()
+checkNativeQueue()
+checkNativeAutoStart()
 
 print("swift-checks: all checks passed")

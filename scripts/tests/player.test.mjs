@@ -419,6 +419,64 @@ page.state.playerPage.playerPageTabs[1].tabRenderer.unselectable = true;
 assert.equal(page.snapshot().hasLyrics, false, 'a disabled lyrics tab');
 assert.equal(await page.api.lyrics(), '');
 
+// Native plays another song than the page has: the page isn't moved, and answers for native's song
+{
+  const away = makePage();
+  const flush = async () => { for (let i = 0; i < 20; i++) { await null; } };
+  const answerFor = (id) => ({
+    contents: { singleColumnMusicWatchNextResultsRenderer: { tabbedRenderer: { watchNextTabbedResultsRenderer: { tabs: [
+      { tabRenderer: { title: 'Lyrics', endpoint: { browseEndpoint: { browseId: `LYRICS-${id}`,
+        browseEndpointContextSupportedConfigs: { browseEndpointContextMusicConfig: { pageType: 'MUSIC_PAGE_TYPE_TRACK_LYRICS' } } } } } },
+    ] } } } },
+    playerOverlays: { playerOverlayRenderer: { actions: [{ likeButtonRenderer: { target: { videoId: id }, likeStatus: 'INDIFFERENT' } }] } },
+  });
+  away.answers.next = answerFor('three');
+  away.answers.browse = { contents: { sectionListRenderer: { contents: [{ musicDescriptionShelfRenderer: { description: runs('mm') } }] } } };
+  away.state.queue.items.forEach((entry) => { inner(entry).selected = inner(entry).videoId === 'two'; });
+
+  assert.equal(away.api.like('three'), false, "the page's like button is another song's");
+  assert.equal(away.api.follow('three'), true);
+  let seen = away.snapshot();
+  assert.deepEqual([seen.currentKey, seen.about, seen.like, seen.hasLyrics, seen.hasComments], ['q1:two', 'three', 'INDIFFERENT', false, false],
+    'nothing of the old song while the new one loads');
+  assert.equal(away.api.like('three'), false, 'no like button yet');
+  await flush();
+  seen = away.snapshot();
+  assert.deepEqual([seen.about, seen.hasLyrics, seen.hasComments], ['three', true, false]);
+  away.api.follow('three');
+  assert.equal(away.requests.length, 1, 'asked once');
+  assert.deepEqual(JSON.parse(await away.api.lyrics()), { videoId: 'three', text: 'mm', source: '' });
+  assert.equal(away.requests[1][1].browseId, 'LYRICS-three');
+
+  assert.equal(away.api.like('two'), false, 'never the song the page has');
+  assert.equal(away.api.like('three'), true);
+  const [made] = away.rows[0].children;
+  made.onLikeTap = () => away.pressed.push(`like ${made.data.target.videoId}`);
+  away.wait(100);
+  assert.deepEqual(away.take(), ['like three']);
+  away.state.likeStatus.videos.three = 'LIKE';
+  assert.equal(away.snapshot().like, 'LIKE');
+  away.answers.next = answerFor('other');
+  away.api.follow('one');
+  await flush();
+  assert.equal(away.api.dislike('one'), false, "an answer with another song's button is not used");
+
+  // Queue changes leave the page's player alone
+  away.api.move('q2:three', 0);
+  assert.deepEqual(away.take(), [], 'no SET_INDEX: it would play');
+  inner(away.state.queue.items[2]).menu.menuRenderer.items.push({ menuServiceItemRenderer: { text: runs('Remove'), icon: { iconType: 'REMOVE' } } });
+  assert.ok(!away.api.menu('q2:two').includes('REMOVE"'), "the page's own song can't be removed under native");
+  away.api.follow('');
+  assert.deepEqual([away.snapshot().about, away.snapshot().like], ['two', 'DISLIKE'], 'the page is right again');
+  away.api.follow('three');
+  away.api.follow('two');
+  assert.equal(away.snapshot().about, 'two', "so it is for the page's own song");
+  away.answers.next = null;
+  away.api.follow('gone');
+  await flush();
+  assert.deepEqual([away.snapshot().hasLyrics, away.api.like('gone'), await away.api.lyrics()], [false, false, ''], 'a failed request');
+}
+
 // Elsewhere the script only announces itself.
 for (const other of [makePage({ host: 'example.com' }), makePage({ top: false })]) {
   assert.equal(typeof other.api.snapshot, 'undefined');

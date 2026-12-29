@@ -21,7 +21,7 @@ struct ContentView: View {
                     store: model.diagnostics,
                     onReload: { model.reload() },
                     onTestStream: { model.testStream() },
-                    onToggleNative: { model.toggleNative() }
+                    onChoosePlayer: { model.choosePlayer(native: $0) }
                 )
                 .preferredColorScheme(.dark)
             }

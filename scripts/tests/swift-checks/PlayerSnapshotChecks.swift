@@ -6,7 +6,7 @@ func checkPlayerSnapshot() {
               loaded: String = "null") -> String {
         """
         {"ready":true,"signedIn":true,"currentKey":"\(current)","items":[\(song)],"upcoming":[],"context":"A Mix",
-         "autoplay":true,"shuffle":false,"repeat":"\(mode)","chips":[{"title":"All","selected":true}],"like":"LIKE",
+         "autoplay":true,"shuffle":false,"repeat":"\(mode)","chips":[{"title":"All","selected":true}],"like":"LIKE","about":"one",
          "hasLyrics":true,"hasComments":false,"playerOpen":true,"playerVisible":\(visible),"bar":\(bar),
          "loaded":\(loaded),"position":3}
         """

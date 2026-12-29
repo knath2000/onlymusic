@@ -15,7 +15,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '0.6.1';
+  var VERSION = '0.7.0';
   var SCRIPT = 'music';
 
   function post(payload) {
@@ -283,6 +283,7 @@
       buffering: !!(v && v.readyState < 3),
       ended: !!(v && v.ended),
       endOfQueue: false,
+      ad: adShowing(),
       // background.js says background audio is meant to be running.
       intent: false
     };
@@ -521,6 +522,7 @@
   }
 
   function endNative() {
+    stopTaking();
     stopHold();
     unmutePage();
     native.active = false;
@@ -590,6 +592,55 @@
     var bg = window.__onlymusicBg;
     if (playing && bg && typeof bg.remotePlay === 'function') { return bg.remotePlay(); }
     return true;
+  };
+
+  // Native is done with a song the page doesn't have loaded: it played on from its own queue.
+  var TAKE_TICK_MS = 100;
+  var TAKE_LIMIT_MS = 15000;
+  var takeTimer = null;
+
+  function stopTaking() {
+    clearInterval(takeTimer);
+    takeTimer = null;
+  }
+
+  /** `key` is the song's row (player.js). False if the page can't play it. */
+  api.takeSong = function (key, videoId, time, playing) {
+    var before = state().videoId;
+    if (before === videoId) { return api.resumeFromNative(videoId, time, playing); }
+    endNative();
+    var player = window.__onlymusicPlayer;
+    noteSkip();
+    if (!player || typeof player.play !== 'function' || !player.play(key)) { return false; }
+    var startedAt = Date.now();
+    takeTimer = setInterval(function () {
+      var s = state();
+      // It can load the song's other version, so any new song counts.
+      if (s.videoId && s.videoId !== before && settled(currentVideo())) {
+        stopTaking();
+        if (time > 1) { api.seek(time); }
+        if (playing) { window.__onlymusicBg.remotePlay(); } else { window.__onlymusicBg.remotePause(); }
+        log('info', 'song taken from native after ' + (Date.now() - startedAt) + ' ms');
+      } else if (Date.now() - startedAt > TAKE_LIMIT_MS) {
+        stopTaking();
+        log('warn', 'song not taken from native');
+      }
+    }, TAKE_TICK_MS);
+    return true;
+  };
+
+  /** Native plays on although the page had the sound: it couldn't be heard. Answers the page's song. */
+  api.holdForNative = function () {
+    stopTaking();
+    var s = state();
+    native.active = true;
+    native.playing = true;
+    native.videoId = s.videoId;
+    native.yieldedAt = native.time = s.currentTime;
+    native.since = Date.now();
+    routeCommands(true);
+    try { window.__onlymusicBg.remotePause(); } catch (e) { api.pause(); }
+    return s.videoId;
   };
 
   /** Native is done and another track is wanted. */

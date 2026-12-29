@@ -38,9 +38,9 @@ nonisolated struct PlayerSnapshot: Decodable, Equatable {
     }
 
     let signedIn: Bool
-    let currentKey: String
+    private(set) var currentKey: String
     /// The current song while it has no row in the queue: just after it was picked in the page.
-    let loaded: Song?
+    private(set) var loaded: Song?
     /// The page's own place in the queue. Can be wrong, so it is only for the log.
     let position: Int?
     let items: [Song]
@@ -52,18 +52,42 @@ nonisolated struct PlayerSnapshot: Decodable, Equatable {
     let shuffle: Bool
     let `repeat`: Repeat
     let chips: [Chip]
+    /// The song `like`, `hasLyrics` and `hasComments` are about: the page can still be on another one.
+    let about: String
     let like: Like
-    let hasLyrics: Bool
-    let hasComments: Bool
+    private(set) var hasLyrics: Bool
+    private(set) var hasComments: Bool
     /// The page's own player is open, not just its mini bar.
     let playerOpen: Bool
     /// The page shows a player at all.
-    let playerVisible: Bool
+    private(set) var playerVisible: Bool
     /// The page's mini player bar.
     let bar: Frame?
 
     var current: Song? { row ?? (loaded?.key == currentKey ? loaded : nil) }
-    var row: Song? { items.first { $0.key == currentKey } }
+    var row: Song? { items.first { $0.key == currentKey } ?? upcoming.first { $0.key == currentKey } }
+    /// `nil` if the page doesn't know it for the current song.
+    var knownLike: Like? { current?.videoId == about ? like : nil }
+
+    /// With native's song as the current one. The page stays on the song it handed over.
+    func showing(_ song: Song?) -> PlayerSnapshot {
+        guard let song else { return self }
+        var copy = self
+        copy.currentKey = song.key
+        if copy.row?.videoId != song.videoId {
+            // The page has moved it since, or it has left the queue.
+            copy.currentKey = (items + upcoming).first { $0.videoId == song.videoId }?.key ?? "p0:" + song.videoId
+        }
+        copy.loaded = copy.row == nil ? Song(key: copy.currentKey, videoId: song.videoId, title: song.title, artist: song.artist,
+                                             subtitle: song.subtitle, length: song.length, artwork: song.artwork,
+                                             hasVideo: song.hasVideo) : nil
+        copy.playerVisible = true
+        if about != song.videoId {
+            copy.hasLyrics = false
+            copy.hasComments = false
+        }
+        return copy
+    }
 
     /// `nil` if the page couldn't be read: the web player is shown then.
     init?(json: String) {

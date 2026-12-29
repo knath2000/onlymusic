@@ -42,6 +42,9 @@ final class DiagnosticsStore: ObservableObject {
     /// Which player has the sound, and why native last didn't (set by `NativePlayback`).
     @Published var playbackOwner = PlaybackOwner.web
     @Published var nativeNote: String?
+    /// The user's choice, and until when native waits after too many refusals.
+    @Published var playsNatively = false
+    @Published var nativePausedUntil: Date?
     /// Whether the page's player bar shows and controls native. `nil` while the page has the sound.
     @Published var nativeBarConnected: Bool?
 
@@ -180,6 +183,7 @@ final class DiagnosticsStore: ObservableObject {
         lines.append("Page loads finished: \(pageFinishedCount)")
         lines.append("Current URL: \(currentURL ?? "-")")
         lines.append("Playback owner: \(playbackOwner.rawValue)" + (nativeNote.map { " (last: \($0))" } ?? ""))
+        lines.append("Player: \(playsNatively ? "Native" : "Web")" + (nativePausedUntil.map { " (web only until \($0.formatted(date: .omitted, time: .shortened)))" } ?? ""))
         if let nativeBarConnected { lines.append("Player bar: \(nativeBarConnected ? "connected" : "not connected") to native") }
         lines.append("Last navigation event: \(lastNavigationURL ?? "-")")
         lines.append("")

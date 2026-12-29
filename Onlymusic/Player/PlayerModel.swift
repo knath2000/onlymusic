@@ -6,7 +6,8 @@ import UIKit
 /// the sound and to the web player otherwise.
 @MainActor
 final class PlayerModel: ObservableObject {
-    /// `nil` until the page can be read, and when it can't.
+    /// `nil` until the page can be read, and when it can't. The current song is native's while that has
+    /// the sound: the page stays on another one.
     @Published private(set) var snapshot: PlayerSnapshot?
     /// Decides which player is on screen.
     @Published private var presence = PlayerPresence()
@@ -19,6 +20,12 @@ final class PlayerModel: ObservableObject {
     @Published private(set) var commentCount: Int?
     /// A song just picked here, shown until the page has it.
     @Published private var picked: PlayerSnapshot.Song?
+
+    /// As the page sent it.
+    private var pageSnapshot: PlayerSnapshot?
+    /// Native's song, and the one it gave to the web player until the page is on it.
+    private var nativeSong: PlayerSnapshot.Song?
+    private var handoverTask: Task<Void, Never>?
 
     private let page: PagePlayer
     private let native: NativePlayback
@@ -39,11 +46,46 @@ final class PlayerModel: ObservableObject {
         self.native = native
         self.log = log
         appObservers.add(UIApplication.didBecomeActiveNotification) { [weak self] _ in self?.reread() }
+        native.onShow = { [weak self] in self?.show($0) }
     }
 
     func receive(_ snapshot: PlayerSnapshot?) {
+        guard snapshot != pageSnapshot else { return }
+        let before = pageSnapshot
+        pageSnapshot = snapshot
+        if let snapshot { native.queueChanged(snapshot) }
+        if !native.ownsPlayback, let nativeSong, snapshot?.current?.videoId == nativeSong.videoId { self.nativeSong = nil }
+        apply()
+        // Another song can be picked before the page's player has been closed.
+        let isNew = before?.playerOpen != true || snapshot?.current?.videoId != before?.current?.videoId
+        if snapshot?.playerOpen == true, snapshot?.current != nil || before?.playerOpen != true, isNew { pageOpenedPlayer() }
+    }
+
+    private func show(_ shown: NativePlayback.Shown) {
+        handoverTask?.cancel()
+        switch shown {
+        case let .native(song):
+            nativeSong = song
+        case let .web(song):
+            nativeSong = song?.videoId == pageSnapshot?.current?.videoId ? nil : song
+            // The page can load the song's other version, or fail to.
+            if nativeSong != nil {
+                handoverTask = Task {
+                    try? await Task.sleep(for: .seconds(6))
+                    guard !Task.isCancelled else { return }
+                    nativeSong = nil
+                    apply()
+                }
+            }
+        }
+        apply()
+        if let known = native.clock { clock = known }
+    }
+
+    /// Everything on screen comes from here.
+    private func apply() {
+        let snapshot = pageSnapshot?.showing(nativeSong)
         guard snapshot != self.snapshot else { return }
-        let before = self.snapshot
         let shown = presence.song
         self.snapshot = snapshot
         updatePresence()
@@ -53,9 +95,6 @@ final class PlayerModel: ObservableObject {
             Task { await refreshClock() }
             loadCommentCount()
         }
-        // Another song can be picked before the page's player has been closed.
-        let isNew = before?.playerOpen != true || snapshot?.current?.videoId != before?.current?.videoId
-        if snapshot?.playerOpen == true, snapshot?.current != nil || before?.playerOpen != true, isNew { pageOpenedPlayer() }
     }
 
     /// Shows this player or the web one, never neither.
@@ -104,6 +143,9 @@ final class PlayerModel: ObservableObject {
     func pageLost() {
         presses += 1
         snapshot = nil
+        pageSnapshot = nil
+        nativeSong = nil
+        handoverTask?.cancel()
         presence = PlayerPresence()
         presenceTask?.cancel()
         picked = nil
@@ -169,14 +211,15 @@ final class PlayerModel: ObservableObject {
     /// `nil`: the web player is shown.
     var song: PlayerSnapshot.Song? { picked ?? presence.song }
     /// Unknown for a song the page doesn't have yet.
-    var rating: PlayerSnapshot.Like? { picked == nil || picked?.videoId == snapshot?.current?.videoId ? snapshot?.like : nil }
+    var rating: PlayerSnapshot.Like? { picked == nil || picked?.videoId == snapshot?.current?.videoId ? snapshot?.knownLike : nil }
     var queueName: String { snapshot.map { $0.context.isEmpty ? "Up next" : $0.context } ?? "" }
 
     /// The song before (-1) or after (1) the current one.
     func neighbour(_ step: Int) -> PlayerSnapshot.Song? {
-        guard let snapshot, let song, let index = snapshot.items.firstIndex(where: { $0.key == song.key }) else { return nil }
-        if snapshot.items.indices.contains(index + step) { return snapshot.items[index + step] }
-        return step > 0 && snapshot.autoplay ? snapshot.upcoming.first : nil
+        guard let snapshot, let song else { return nil }
+        let songs = snapshot.items + (snapshot.autoplay ? snapshot.upcoming : [])
+        guard let index = songs.firstIndex(where: { $0.key == song.key }), songs.indices.contains(index + step) else { return nil }
+        return songs[index + step]
     }
 
     private func say(_ message: String) {
@@ -226,8 +269,16 @@ final class PlayerModel: ObservableObject {
     func toggleShuffle() { ask(.toggleShuffle) }
     func cycleRepeat() { ask(.cycleRepeat) }
     func toggleAutoplay() { ask(.toggleAutoplay) }
-    func like() { showSignIn(); ask(.like) }
-    func dislike() { showSignIn(); ask(.dislike) }
+    /// The page refuses if it isn't about this song.
+    func like() { rate(PageCall.like) }
+    func dislike() { rate(PageCall.dislike) }
+
+    private func rate(_ call: (String) -> PageCall) {
+        guard rating != nil, let song else { return }
+        showSignIn()
+        ask(call(song.videoId))
+    }
+
     func saveQueue() { showPage(); ask(.saveQueue) }
     func closePagePlayer() { ask(.closePlayer) }
     func selectChip(_ index: Int) { ask(.selectChip(index)) }
@@ -235,6 +286,7 @@ final class PlayerModel: ObservableObject {
 
     func play(_ song: PlayerSnapshot.Song) {
         presses += 1
+        if native.play(song) { return }
         picked = song
         commentCount = nil
         clock = PlayerClock(isPlaying: true, at: Date())
@@ -314,6 +366,7 @@ final class PlayerModel: ObservableObject {
         let before = presses
         guard let state = await page.decode(WebNowPlaying.self, from: .nowPlaying), before == presses,
               !native.ownsPlayback else { return }
+        native.webIs(state)
         // A report was missed. The song can also be the page's other version of it, so not every time.
         if !state.videoId.isEmpty, state.videoId != snapshot?.current?.videoId,
            Date().timeIntervalSince(rereadAt) > 5 { reread() }
